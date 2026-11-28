@@ -124,6 +124,35 @@ class TestCheckerIntegration(unittest.TestCase):
         self.assertEqual(results["metadata"]["invalid"], 1)
         self.assertIn("threshold violation", results[1]["results"]["errors"])
 
+    def test_budget_that_covers_all_projects_with_a_support_threshold(self):
+        content = (
+            self.correct_content.replace("budget;500", "budget;800")
+            .replace("rule;greedy\n", "rule;greedy-threshold\n")
+            .replace("PROJECTS\n", "min_project_score_threshold;{threshold}\nPROJECTS\n")
+            .replace("1;500;2;Project1", "1;500;3;Project1")
+            .replace("2;300;2;Project2;0", "2;300;1;Project2;{selected}")
+            .replace("voter3;2;F", "voter3;1;F")
+        )
+
+        cases = [
+            (2, 0, None),
+            (1, 1, None),
+            (1, 0, "unused budget"),
+            (0, 1, "all projects funded"),
+        ]
+        for threshold, selected, expected_error in cases:
+            with self.subTest(threshold=threshold, selected=selected):
+                result = Checker().process_files(
+                    [content.format(threshold=threshold, selected=selected)]
+                )
+                errors = result[1]["results"]["errors"]
+                if expected_error is None:
+                    self.assertFalse(errors)
+                else:
+                    self.assertIn(expected_error, errors)
+                if threshold > 0:
+                    self.assertNotIn("all projects funded", errors)
+
     def test_greedy_without_threshold(self):
         """
         Greedy rule without threshold:

@@ -67,6 +67,7 @@ class Checker:
         self.error_counters = defaultdict(lambda: 1)
         self.counted_votes = defaultdict(int)
         self.counted_scores = defaultdict(int)
+        self.threshold = 0
 
     def _get_default_value_for_type(self, datatype):
         """
@@ -527,8 +528,8 @@ class Checker:
                     f"value: {self.meta['fully_funded']}",
                 )
                 return
-        # IF NOT FULLY FUNDED FLAG, THEN CHECK IF budget not exceeded:
-        if budget_available >= all_projects_cost:
+        # With a support threshold, the budget alone cannot guarantee funding.
+        if self.threshold <= 0 and budget_available >= all_projects_cost:
             self.add_error(
                 "all projects funded",
                 f"budget: {utils.get_str_with_sep_from(budget_available)}, cost of all projects: {utils.get_str_with_sep_from(all_projects_cost)}",
@@ -557,7 +558,7 @@ class Checker:
         if rule == "greedy-no-skip":
             return
 
-        # Get unselected projects that are above threshold
+        # Get unselected projects that meet the threshold
         unselected_projects = []
         for project_id, project_data in self.projects.items():
             selected_field = project_data.get("selected")
@@ -566,7 +567,7 @@ class Checker:
                 # Skip if project is below threshold
                 if self.threshold > 0:
                     project_score = float(project_data.get(self.results_field, 0))
-                    if project_score <= self.threshold:
+                    if project_score < self.threshold:
                         continue  # Not eligible → skip
 
                 unselected_projects.append(
