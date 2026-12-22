@@ -387,6 +387,37 @@ class TestCheckerIntegration(unittest.TestCase):
         # Verify that age buckets (40-59, 18-25, 65-99) were accepted without errors
         # This is the key test - ensuring both integer ages (27, 0) and bucket formats work
 
+    def test_integration_age_bounds(self):
+        cases = [
+            ("", 0, 0),
+            ("0", 0, 0),
+            ("122", 0, 0),
+            ("123", 0, 1),
+            ("224", 0, 1),
+            ("100-122", 0, 0),
+            ("100-123", 0, 1),
+            ("123-140", 0, 1),
+            ("-144", 1, 0),
+            ("-1-5", 1, 0),
+            ("100-99", 1, 0),
+        ]
+        for age, expected_errors, expected_warnings in cases:
+            with self.subTest(age=age):
+                content = self.correct_content.replace(
+                    "voter_id;vote;sex", "voter_id;vote;age;sex"
+                ).replace("voter1;1,2;M", f"voter1;1,2;{age};M").replace(
+                    "voter2;1;F", "voter2;1;0;F"
+                ).replace("voter3;2;F", "voter3;2;;F")
+                results = Checker().process_files([content])
+                report = results[1]["results"]
+                if isinstance(report, str):
+                    report = {}
+                errors = report.get("errors", {}).get("invalid votes field value", {})
+                warnings = report.get("warnings", {}).get("unusually high age", {})
+                self.assertEqual(len(errors), expected_errors)
+                self.assertEqual(len(warnings), expected_warnings)
+                self.assertEqual(results["metadata"]["invalid"], expected_errors)
+
     def test_greedy_with_threshold_should_use_greedy_threshold_rule(self):
         """
         Test that when min_project_score_threshold exists with rule 'greedy',

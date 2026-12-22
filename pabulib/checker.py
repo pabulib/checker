@@ -40,6 +40,7 @@ class Checker:
         "unknown",
     }
     SENTINEL_PROJECT_COST = 999999999
+    MAX_EXPECTED_AGE = 122
     EQUALSHARES_COMPARISON_MODE = "satisfaction"
     COMMA_SEPARATED_FIELDS = {
         "meta": {
@@ -1748,6 +1749,16 @@ class Checker:
                         )
                         error_type = f"invalid {field_name} field value"
                         self.add_error(error_type, details)
+                    elif field_name == "votes" and field == "age":
+                        # After format validation, the final component is the exact
+                        # age or the upper bound of a non-negative age bucket.
+                        upper_age = int(value.rsplit("-", 1)[-1])
+                        if upper_age > self.MAX_EXPECTED_AGE:
+                            self.add_error(
+                                "unusually high age",
+                                f"{identifier}age '{value}' exceeds {self.MAX_EXPECTED_AGE} years.",
+                                level="warnings",
+                            )
 
         # Check meta fields
         validate_fields_and_order(self.meta, flds.META_FIELDS_ORDER, "meta")

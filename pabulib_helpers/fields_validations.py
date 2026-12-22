@@ -80,7 +80,7 @@ def country_name(value, *args):
 
 def age_value(value, *args):
     """
-    Validate that age is either an integer or a string representing an age bucket.
+    Validate that age is either a non-negative integer or a string representing an age bucket.
 
     The value comes in as a string from the file, so we need to check if it's:
     - A numeric string that can be converted to int (e.g., "27", "0", "65")
@@ -93,7 +93,8 @@ def age_value(value, *args):
         # First try: is it a valid integer string?
         try:
             age_int = int(value)
-            # Valid integer age
+            if age_int < 0:
+                return f"Invalid age '{value}': age must be non-negative."
             return True
         except ValueError:
             # Not a simple integer, check if it's an age bucket
@@ -117,6 +118,8 @@ def age_value(value, *args):
 
     # If it's already an int (shouldn't happen from file, but handle it)
     if isinstance(value, int):
+        if value < 0:
+            return f"Invalid age '{value}': age must be non-negative."
         return True
 
     return f"Invalid age type. Expected int or str, got {type(value).__name__}"

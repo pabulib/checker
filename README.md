@@ -155,9 +155,11 @@ Critical issues that need to be fixed:
 - **Different Values in Scores:** `file scores vs counted scores mismatch for project: {project_id}`
 - **No Votes or Scores in Projects:** `No votes or scores found in PROJECTS section`
 - **Invalid Field Value:** `field '{field_name}' has invalid value`
+- **Negative Age:** Age values must be non-negative. Missing ages may be left blank.
 
 ### Warnings
 Non-critical issues that should be reviewed:
+- **Unusually High Age:** An exact age or the upper end of an age bucket exceeds 122 years.
 - **Wrong Field Order:** `{section_name} contains fields in wrong order: {fields_list}`
 - **Poznań Rule Not Followed:** `Projects not selected but should be: {project_ids}`
 - **Greedy Rule Not Followed:** `Projects selected but should not: {project_ids}`
