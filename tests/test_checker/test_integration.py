@@ -400,6 +400,8 @@ class TestCheckerIntegration(unittest.TestCase):
             ("-144", 1, 0),
             ("-1-5", 1, 0),
             ("100-99", 1, 0),
+            ("75+", 0, 0),
+            ("123+", 0, 1),
         ]
         for age, expected_errors, expected_warnings in cases:
             with self.subTest(age=age):

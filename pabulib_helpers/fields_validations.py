@@ -85,6 +85,7 @@ def age_value(value, *args):
     The value comes in as a string from the file, so we need to check if it's:
     - A numeric string that can be converted to int (e.g., "27", "0", "65")
     - An age bucket string (e.g., "40-59", "18-25", "0-12")
+    - A threshold bucket for the last, open-ended age group (e.g., "75+")
 
     Returns True if valid, otherwise an error message.
     """
@@ -113,6 +114,11 @@ def age_value(value, *args):
                     return f"Invalid age bucket '{value}': start age must be <= end age"
                 except ValueError:
                     return f"Invalid age bucket '{value}': ages must be numeric"
+
+        # Third try: check for a threshold bucket format like "75+"
+        threshold_bucket_pattern = r"^\d+\+$"
+        if re.match(threshold_bucket_pattern, value):
+            return True
 
         return f"Invalid age format '{value}'. Expected an integer or age bucket format like '40-59'"
 

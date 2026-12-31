@@ -9,6 +9,7 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 sys.path.insert(0, project_root)
 
 from pabulib.checker import Checker
+from pabulib_helpers.fields_validations import age_value
 
 
 class TestCheckerUnit(unittest.TestCase):
@@ -1027,6 +1028,77 @@ class TestCheckerUnit(unittest.TestCase):
         self.assertEqual(
             len(age_errors), 0, f"No age errors expected but got: {age_errors}"
         )
+
+    def test_age_value_accepts_threshold_bucket(self):
+        """
+        Test that `age_value` accepts threshold buckets such as "75+".
+        """
+        self.assertIs(age_value("75+"), True)
+        self.assertIs(age_value("0+"), True)
+
+    def test_age_value_rejects_invalid_threshold_buckets(self):
+        """
+        Test that `age_value` rejects malformed threshold buckets.
+        """
+        for value in ["+", "75++", "abc+", "75+5", "-75+", "75-+"]:
+            with self.subTest(value=value):
+                self.assertIsInstance(age_value(value), str)
+
+    def test_age_validation_threshold_bucket(self):
+        """
+        Test that a threshold bucket is accepted as the last age bucket.
+        """
+        self.checker.file_results = deepcopy(self.checker.error_levels)
+
+        self.checker.meta = {
+            "country": "Poland",
+            "unit": "Test",
+            "instance": "2024",
+            "date_begin": "2024",
+            "date_end": "2024",
+        }
+        self.checker.projects = {"1": {"cost": 1000}}
+        self.checker.votes = {
+            "voter1": {"vote": "1", "age": "75+"},
+            "voter2": {"vote": "1", "age": "60-74"},
+            "voter3": {"vote": "1", "age": "40-59"},
+            "voter4": {"vote": "1", "age": "27"},
+        }
+
+        self.checker.check_fields()
+
+        errors = self.checker.file_results["errors"].get("invalid votes field value")
+        self.assertIsNone(errors, f"No age errors expected but got: {errors}")
+        warnings = self.checker.file_results["warnings"]
+        self.assertNotIn(
+            "unusually high age",
+            warnings,
+            f"No age warning expected but got: {warnings.get('unusually high age')}",
+        )
+
+    def test_age_validation_threshold_bucket_high_start(self):
+        """
+        Test that a threshold bucket starting above the expected maximum age is warned about.
+        """
+        self.checker.file_results = deepcopy(self.checker.error_levels)
+
+        self.checker.meta = {
+            "country": "Poland",
+            "unit": "Test",
+            "instance": "2024",
+            "date_begin": "2024",
+            "date_end": "2024",
+        }
+        self.checker.projects = {"1": {"cost": 1000}}
+        self.checker.votes = {
+            "voter1": {"vote": "1", "age": "123+"},
+        }
+
+        self.checker.check_fields()
+
+        warnings = self.checker.file_results["warnings"].get("unusually high age")
+        self.assertIsNotNone(warnings, "Expected a warning for '123+'.")
+        self.assertIn("123+", warnings[1])
 
     def test_project_coordinates_require_both_fields(self):
         """
