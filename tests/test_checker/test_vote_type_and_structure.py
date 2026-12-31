@@ -359,8 +359,9 @@ v1;1
 v2;1
 """
         results = self.checker.process_files([content])
-        warnings = results[1]["results"]["warnings"]
-        self.assertIn("choose-1 vote_type suggested", warnings)
+        report = results[1]["results"]
+        self.assertIn("choose-1 vote_type suggested", report["suggestions"])
+        self.assertNotIn("choose-1 vote_type suggested", report["warnings"])
 
     def test_max_length_one_does_not_suggest_choose_one_for_single_project(self):
         content = """META
@@ -386,13 +387,13 @@ v1;1
 v2;1
 """
         results = self.checker.process_files([content])
-        warnings = results[1]["results"]["warnings"]
-        self.assertNotIn("choose-1 vote_type suggested", warnings)
+        suggestions = results[1]["results"]["suggestions"]
+        self.assertNotIn("choose-1 vote_type suggested", suggestions)
 
-    def test_average_vote_length_one_warns_when_max_length_differs(self):
+    def test_average_vote_length_one_is_informational(self):
         content = """META
 key;value
-description;Approval with suspicious max length
+description;Approval with a higher maximum length
 country;Poland
 unit;Town
 instance;2024
@@ -415,8 +416,9 @@ v1;1
 v2;2
 """
         results = self.checker.process_files([content])
-        warnings = results[1]["results"]["warnings"]
-        self.assertIn("average vote length equals one", warnings)
+        report = results[1]["results"]
+        self.assertIn("average vote length equals one", report["information"])
+        self.assertNotIn("average vote length equals one", report["warnings"])
 
     def test_approval_respects_max_sum_cost(self):
         content = """META

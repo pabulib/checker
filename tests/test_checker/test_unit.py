@@ -669,77 +669,65 @@ class TestCheckerUnit(unittest.TestCase):
             "Should not be a warning for a regular over-budget project.",
         )
 
-    def test_project_cost_sentinel_999999999_logs_warning_not_error(self):
-        """
-        Test that a project with the sentinel cost 999999999 is reported as a
-        warning rather than an error (it was artificially set to exclude the
-        project from greedy selection after it was withdrawn).
-        """
+    def test_excluded_project_with_artificial_cost_is_informational(self):
         self.checker.file_results = deepcopy(self.checker.error_levels)
-
-        self.checker.meta = {
-            "country": "TestCountry",
-            "unit": "TestUnit",
-            "instance": "TestInstance",
-            "date_begin": "2024",
-            "date_end": "2024",
-            "budget": "444207",
-        }
-        self.checker.projects = {
-            "P1": {"project_id": "P1", "cost": "999999999", "selected": "0"},
-        }
-        self.checker.votes = {}
-        self.checker.threshold = 0
-        self.checker.results_field = "votes"
+        self.checker.meta = {"budget": "295110"}
+        self.checker.projects = {"5": {"cost": "999999999", "selected": "0"}}
 
         self.checker.check_budgets()
 
-        errors = self.checker.file_results["errors"]
-        self.assertIsNone(
-            errors.get("single project exceeded whole budget"),
-            "Sentinel cost 999999999 should NOT produce an error.",
-        )
-        warnings = self.checker.file_results["warnings"]
-        self.assertIsNotNone(
-            warnings.get("single project exceeded whole budget"),
-            "Sentinel cost 999999999 should produce a warning.",
-        )
-        self.assertIn(
-            "intentional",
-            warnings["single project exceeded whole budget"][1],
-            "Warning message should explain intentional sentinel behavior.",
-        )
+        report = self.checker.file_results
+        self.assertFalse(report["errors"])
+        self.assertFalse(report["warnings"])
+        self.assertIn("Project `5` uses `999999999`", report["information"]["artificial project cost"][1])
 
-    def test_project_with_no_votes_logs_warning_not_error(self):
-        """
-        Test that a project with zero votes is reported as a warning rather than
-        an error, because it may have been excluded from voting.
-        """
+    def test_funded_project_with_artificial_cost_still_errors(self):
+        self.checker.meta = {"budget": "295110"}
+        for selected in ("1", "2", "3"):
+            with self.subTest(selected=selected):
+                self.checker.file_results = deepcopy(self.checker.error_levels)
+                self.checker.projects = {"5": {"cost": "999999999", "selected": selected}}
+
+                self.checker.check_budgets()
+
+                report = self.checker.file_results
+                self.assertIn("selected sentinel-cost project", report["errors"])
+                self.assertFalse(report["information"])
+
+    def test_zero_votes_is_informational_when_tallies_agree(self):
         self.checker.file_results = deepcopy(self.checker.error_levels)
-
-        self.checker.projects = {
-            "P1": {"project_id": "P1", "votes": "0"},
-        }
+        self.checker.projects = {"58": {"project_id": "58", "votes": "0"}}
         self.checker.votes = {}
 
         self.checker.check_if_correct_votes_number()
 
-        errors = self.checker.file_results["errors"]
-        self.assertIsNone(
-            errors.get("project with no votes"),
-            "Project with no votes should NOT produce an error.",
-        )
+        report = self.checker.file_results
+        self.assertFalse(report["errors"])
+        self.assertFalse(report["warnings"])
+        self.assertIn("VOTES tally also gives zero", report["information"]["project with no votes"][1])
 
-        warnings = self.checker.file_results["warnings"]
-        self.assertIsNotNone(
-            warnings.get("project with no votes"),
-            "Project with no votes should produce a warning.",
-        )
-        self.assertIn(
-            "not approved for voting",
-            warnings["project with no votes"][1],
-            "Warning message should explain why zero votes may be valid.",
-        )
+    def test_recorded_zero_votes_still_errors_when_ballots_include_project(self):
+        self.checker.file_results = deepcopy(self.checker.error_levels)
+        self.checker.projects = {"58": {"project_id": "58", "votes": "0"}}
+        self.checker.votes = {"1": {"vote": "58"}}
+
+        self.checker.check_if_correct_votes_number()
+
+        report = self.checker.file_results
+        self.assertIn("different values in votes", report["errors"])
+        self.assertFalse(report["information"])
+
+    def test_unused_category_is_informational_and_undeclared_category_warns(self):
+        self.checker.file_results = deepcopy(self.checker.error_levels)
+        self.checker.meta = {"categories": "parks,arts"}
+        self.checker.projects = {"1": {"category": "parks,transit"}}
+        self.checker.votes = {}
+
+        self.checker.check_declared_metadata_domains()
+
+        report = self.checker.file_results
+        self.assertIn("arts", report["information"]["unused declared metadata values"][1])
+        self.assertIn("transit", report["warnings"]["undeclared metadata values used"][1])
 
     def test_create_webpage_name_with_polish_chars(self):
         """
@@ -757,9 +745,9 @@ class TestCheckerUnit(unittest.TestCase):
         self.assertEqual(name, expected)
         print("Generated webpage name:", name)
 
-    def test_no_max_length_used_warning(self):
+    def test_no_max_length_used_is_informational(self):
         """
-        Should raise a warning when no vote uses the full max_length.
+        Report use of fewer choices as information.
         """
         self.checker.file_results = deepcopy(self.checker.error_levels)
 
@@ -777,13 +765,14 @@ class TestCheckerUnit(unittest.TestCase):
 
         self.checker.check_vote_length()
 
-        warning = self.checker.file_results["warnings"].get("no_max_length_used")
-        self.assertIsNotNone(warning, "Expected warning not triggered.")
-        self.assertIn("No voter used the full max vote length of `3`", warning[1])
+        note = self.checker.file_results["information"].get("no_max_length_used")
+        self.assertIsNotNone(note)
+        self.assertIn("No voter used the full max vote length of `3`", note[1])
+        self.assertFalse(self.checker.file_results["warnings"])
 
-    def test_max_length_used_no_warning(self):
+    def test_max_length_used_no_information(self):
         """
-        Should NOT raise a warning when at least one vote uses the full max_length.
+        An observed ballot at the limit needs no additional note.
         """
         self.checker.file_results = deepcopy(self.checker.error_levels)
 
@@ -802,9 +791,9 @@ class TestCheckerUnit(unittest.TestCase):
 
         self.checker.check_vote_length()
 
-        warning = self.checker.file_results["warnings"].get("no_max_length_used")
+        note = self.checker.file_results["information"].get("no_max_length_used")
         self.assertIsNone(
-            warning, "Unexpected warning triggered when max length was used."
+            note, "An observed ballot used the full length."
         )
 
     def test_check_votes_for_invalid_projects_with_invalid_ids(self):

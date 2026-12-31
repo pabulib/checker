@@ -64,7 +64,7 @@ class Checker:
             "metadata": {"processed": 0, "valid": 0, "invalid": 0},
             "summary": defaultdict(lambda: 0),
         }
-        self.error_levels = {"errors": {}, "warnings": {}, "suggestions": {}}
+        self.error_levels = {"errors": {}, "warnings": {}, "suggestions": {}, "information": {}}
         self.error_counters = defaultdict(lambda: 1)
         self.counted_votes = defaultdict(int)
         self.counted_scores = defaultdict(int)
@@ -466,49 +466,42 @@ class Checker:
         except (ValueError, TypeError):
             budget_available = 0
 
-        all_projects = []
-
         for project_id, project_data in self.projects.items():
-            selected_field = project_data.get("selected")
-            project_cost = int(math.floor(self._parse_numeric(project_data["cost"])))
+            selected = int(project_data.get("selected") or 0)
+            cost = self._parse_numeric(project_data["cost"])
+            project_cost = math.floor(cost)
             all_projects_cost += project_cost
 
-            if selected_field and int(selected_field) == 1:
-                if project_cost == self.SENTINEL_PROJECT_COST:
-                    self.add_error(
-                        "selected sentinel-cost project",
-                        f"project `{project_id}` is marked as selected even though its sentinel cost `{project_cost}` indicates it should be excluded from implementation.",
-                    )
-                all_projects.append([project_id, project_cost, project_data["name"]])
+            if selected == 1:
                 budget_spent += project_cost
 
-            if project_cost == 0:
+            if cost == self.SENTINEL_PROJECT_COST:
+                if selected in (1, 2, 3):
+                    self.add_error(
+                        "selected sentinel-cost project",
+                        f"Project `{project_id}` is marked as funded with `selected={selected}`. Cost `{self.SENTINEL_PROJECT_COST}` marks exclusion from funding.",
+                    )
+                else:
+                    self.add_error(
+                        "artificial project cost",
+                        f"Project `{project_id}` uses `{self.SENTINEL_PROJECT_COST}` as a marker for exclusion from funding.",
+                        level="information",
+                    )
+            elif project_cost == 0:
                 self.add_error(
                     "project with no cost", f"project: `{project_id}` has no cost!"
                 )
             elif project_cost > budget_available:
-                # A cost of 999999999 is a sentinel value used to artificially exclude
-                # a project from greedy selection (e.g. when a project was withdrawn
-                # after voting). Treat it as a warning rather than an error.
-                if project_cost == self.SENTINEL_PROJECT_COST:
-                    self.add_error(
-                        "single project exceeded whole budget",
-                        f"project `{project_id}` exceeds the whole budget (cost: `{project_cost}` vs budget: `{budget_available}`), but this sentinel value is intentional and is reported as a warning",
-                        level="warnings",
-                    )
-                else:
-                    self.add_error(
-                        "single project exceeded whole budget",
-                        f"project `{project_id}` has exceeded the whole budget! cost: `{project_cost}` vs budget: `{budget_available}`",
-                    )
+                self.add_error(
+                    "single project exceeded whole budget",
+                    f"project `{project_id}` has exceeded the whole budget! cost: `{project_cost}` vs budget: `{budget_available}`",
+                )
 
         if budget_spent > budget_available:
             self.add_error(
                 "budget exceeded",
                 f"Budget: `{budget_available}`, cost of selected projects: {budget_spent}",
             )
-            # for project in all_projects:
-            #     print(project)
         if self.meta.get("fully_funded"):
             if int(self.meta["fully_funded"]) == 1:
                 if budget_available < all_projects_cost:
@@ -751,11 +744,12 @@ class Checker:
                         details = f"Voter ID: `{voter}`, min vote length: `{min_length}`, number of voter votes: `{voter_votes}`"
                         self.add_error(error_type, details)
 
-            # Suspicious if no one used the full max length
-            if max_length and not has_vote_with_max_length:
-                error_type = "no_max_length_used"
-                details = f"No voter used the full max vote length of `{max_length}`"
-                self.add_error(error_type, details, level="warnings")
+            if max_length and self.votes and not has_vote_with_max_length:
+                self.add_error(
+                    "no_max_length_used",
+                    f"No voter used the full max vote length of `{max_length}`.",
+                    level="information",
+                )
 
             if (
                 max_length
@@ -763,12 +757,11 @@ class Checker:
                 and int(max_length) != 1
                 and total_vote_length == len(self.votes)
             ):
-                error_type = "average vote length equals one"
-                details = (
-                    f"Average observed vote length is exactly `1` while max_length is `{max_length}`. "
-                    "This may indicate that max_length in META is incorrect or that the effective ballot format was more restrictive."
+                self.add_error(
+                    "average vote length equals one",
+                    f"The recorded ballots contain one project on average. META sets a maximum of `{max_length}`.",
+                    level="information",
                 )
-                self.add_error(error_type, details, level="warnings")
 
     def check_if_correct_votes_number(self) -> None:
         """
@@ -782,17 +775,19 @@ class Checker:
         """
         self.counted_votes = utils.count_votes_per_project(self.votes)
         for project_id, project_info in self.projects.items():
-            votes = project_info.get("votes", 0) or 0
-            if int(votes) == 0:
-                error_type = "project with no votes"
-                details = f"It's possible, that this project was not approved for voting! Project: {project_id}"
-                self.add_error(error_type, details, level="warnings")
+            file_votes = project_info.get("votes")
             counted_votes = self.counted_votes[project_id]
-            if not int(project_info.get("votes", 0) or 0) == int(counted_votes or 0):
-                error_type = f"different values in votes"
-                file_votes = project_info.get("votes", 0)
-                details = f"project: `{project_id}` file votes (in PROJECTS section): `{file_votes}` vs counted: {counted_votes}"
-                self.add_error(error_type, details)
+            if int(file_votes or 0) != counted_votes:
+                self.add_error(
+                    "different values in votes",
+                    f"project: `{project_id}` file votes (in PROJECTS section): `{file_votes}` vs counted: {counted_votes}",
+                )
+            elif file_votes not in (None, "") and counted_votes == 0:
+                self.add_error(
+                    "project with no votes",
+                    f"Project `{project_id}` has zero votes in PROJECTS, and the VOTES tally also gives zero.",
+                    level="information",
+                )
 
         for project_id, project_votes in self.counted_votes.items():
             if (
@@ -1041,7 +1036,7 @@ class Checker:
                 self.add_error(
                     "unused declared metadata values",
                     f"META field '{meta_field}' declares values not used in data: {missing_declared}.",
-                    level="warnings",
+                    level="information",
                 )
             if missing_observed:
                 self.add_error(
@@ -1701,7 +1696,7 @@ class Checker:
                     "invalid choose-1 meta constraint",
                     "For vote_type 'choose-1', max_length must be 1.",
                 )
-        elif self.meta.get("max_length") not in ("", None):
+        elif vote_type == "approval" and self.meta.get("max_length") not in ("", None):
             declared_max_length = int(self.meta.get("max_length"))
             declared_num_projects = self.meta.get("num_projects")
             if declared_max_length == 1 and (
@@ -1710,8 +1705,8 @@ class Checker:
             ):
                 self.add_error(
                     "choose-1 vote_type suggested",
-                    "max_length is 1 but vote_type is not 'choose-1'. This looks like a special case of approval voting and may be better represented as vote_type 'choose-1'.",
-                    level="warnings",
+                    "This approval ballot allows one project. Consider 'choose-1' if each voter must select exactly one project.",
+                    level="suggestions",
                 )
         declared_max_length = self.meta.get("max_length")
         declared_num_projects = self.meta.get("num_projects")

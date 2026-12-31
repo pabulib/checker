@@ -79,7 +79,8 @@ Details the outcomes for each processed file. Includes:
 - `webpage_name`: Generated name based on metadata.
 - `results`:
   - `errors` for invalid data and `warnings` for possible data issues.
-  - `suggestions` for specific formatting and documentation changes.
+  - `suggestions` for specific improvements to formatting, metadata, or documentation.
+  - `information` for observations such as an exclusion marker or a tally that agrees on zero. These observations do not affect validity or warning counts.
   - `outcome.status` records whether the Checker reproduced the selected projects from the data and declared rule. It can be `verified`, `unverified` (such as a missing `selected` column or an unsupported custom rule), `mismatch`, or `not_checked`. Use `outcome.reason` to explain the status when provided. File validity still depends on errors.
 
 ### Example Output
@@ -141,7 +142,7 @@ Critical issues that need to be fixed:
 - **Comma in Float:** `comma in float value at {field}`
 - **Project with No Cost:** `project: {project_id} has no cost!`
 - **Single Project Exceeded Whole Budget:** `project {project_id} has exceeded the whole budget!`
-  - Note: if project cost is exactly `999999999`, this is treated as a warning (artificial sentinel value used to exclude withdrawn projects from greedy selection).
+- **Funded Project with an Artificial Cost:** `999999999` represents exclusion from funding. A project with this cost and a funded `selected` value is an error.
 - **Budget Exceeded:** `Budget exceeded by selected projects`
 - **Fully Funded Flag Discrepancy:** `fully_funded flag different than 1!`
 - **Unused Budget:** `Unused budget could fund project: {project_id}`
@@ -161,9 +162,17 @@ Critical issues that need to be fixed:
 ### Warnings
 Non-critical issues that should be reviewed:
 - **Unusually High Age:** An exact age or the upper end of an age bucket exceeds 122 years.
-- **Wrong Field Order:** `{section_name} contains fields in wrong order: {fields_list}`
 - **Poznań Rule Not Followed:** `Projects not selected but should be: {project_ids}`
-- **Greedy Rule Not Followed:** `Projects selected but should not: {project_ids}`
+- **Ballot Limit Discrepancies:** A ballot can have a cost above the declared limit or a points total below the declared minimum.
+
+### Suggestions
+- **Field Order:** Use the field order described in the PB format.
+- **Single-Choice Approval:** Consider `choose-1` when approval voters must select exactly one project.
+
+### Information
+- **Artificial Project Cost:** `999999999` marks an excluded project.
+- **Consistent Zero Votes:** The recorded project tally and the ballots both give zero votes.
+- **Unused Limits and Labels:** The ballots may use fewer choices than allowed, and declared metadata may include labels absent from the data.
 
 ---
 
