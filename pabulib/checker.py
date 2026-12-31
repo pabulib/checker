@@ -1,4 +1,3 @@
-import math
 import os
 import re
 import unicodedata
@@ -6,12 +5,19 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from itertools import groupby
+from time import monotonic
 from typing import List, Union
 
 from pabulib_helpers import fields as flds
 from pabulib_helpers import parse_pb_lines
 from pabulib_helpers import utilities as utils
+
+
+class OutcomeUnverifiable(Exception):
+    """The available data or computation cannot identify a unique outcome."""
 
 
 @dataclass
@@ -41,7 +47,11 @@ class Checker:
     }
     SENTINEL_PROJECT_COST = 999999999
     MAX_EXPECTED_AGE = 122
+    MAX_ADD1_SECONDS = 15
     EQUALSHARES_COMPARISON_MODE = "satisfaction"
+    LOCAL_BUDGET_LIMITS = {
+        "budget_per_category", "budget_per_neighborhood", "budget_per_neighbourhood"
+    }
     COMMA_SEPARATED_FIELDS = {
         "meta": {
             "categories",
@@ -68,6 +78,7 @@ class Checker:
         self.error_counters = defaultdict(lambda: 1)
         self.counted_votes = defaultdict(int)
         self.counted_scores = defaultdict(int)
+        self.scoring_points_missing = False
         self.threshold = 0
 
     def _get_default_value_for_type(self, datatype):
@@ -118,6 +129,16 @@ class Checker:
         if value in (None, ""):
             raise ValueError("empty numeric value")
         return float(str(value).replace(",", ".").strip())
+
+    def _parse_amount(self, value):
+        """Parse a finite monetary amount without rounding its fractional part."""
+        try:
+            amount = Decimal(str(value).replace(",", ".").strip())
+        except InvalidOperation as error:
+            raise ValueError(f"Invalid amount: {value!r}") from error
+        if not amount.is_finite():
+            raise ValueError(f"Invalid amount: {value!r}")
+        return amount
 
     def _normalize_text_key(self, value: str) -> str:
         """Normalize labels to detect case/whitespace/diacritic-only differences."""
@@ -177,7 +198,9 @@ class Checker:
         remaining = {
             project_id: len(approvers[project_id])
             for project_id in projects
-            if cost[project_id] > 0 and approvers[project_id]
+            if cost[project_id] > 0
+            and cost[project_id] != self.SENTINEL_PROJECT_COST
+            and approvers[project_id]
         }
         winners = []
 
@@ -225,8 +248,8 @@ class Checker:
 
             best = self._break_equalshares_ties(best, cost, approvers)
             if len(best) > 1:
-                raise ValueError(
-                    f"Equal Shares tie-breaking failed for projects {best}."
+                raise OutcomeUnverifiable(
+                    f"The Equal Shares tie-break leaves these projects tied: {', '.join(sorted(best))}."
                 )
 
             winner = best[0]
@@ -250,42 +273,46 @@ class Checker:
 
         projects = list(self.projects.keys())
         cost = {
-            project_id: int(math.floor(self._parse_numeric(project_data["cost"])))
+            project_id: Fraction(self._parse_amount(project_data["cost"]))
             for project_id, project_data in self.projects.items()
         }
         approvers = self._build_approval_approvers()
-        total_budget = int(math.floor(self._parse_numeric(self.meta["budget"])))
+        total_budget = Fraction(self._parse_amount(self.meta["budget"]))
 
-        winners = self._equal_shares_fixed_budget(
-            projects, cost, approvers, total_budget
-        )
         if not add1:
-            return winners
+            return self._equal_shares_fixed_budget(projects, cost, approvers, total_budget)
 
+        eligible = [
+            project_id for project_id in projects
+            if cost[project_id] > 0
+            and cost[project_id] != self.SENTINEL_PROJECT_COST
+            and approvers[project_id]
+        ]
+        if sum(cost[project_id] for project_id in eligible) <= total_budget:
+            return eligible
+
+        winners = self._equal_shares_fixed_budget(projects, cost, approvers, total_budget)
         artificial_budget = (total_budget // len(voters)) * len(voters)
-        current_cost = sum(cost[project_id] for project_id in winners)
-
-        while True:
-            next_budget = artificial_budget + len(voters)
+        deadline = monotonic() + self.MAX_ADD1_SECONDS
+        while monotonic() < deadline:
+            artificial_budget += len(voters)
             next_winners = self._equal_shares_fixed_budget(
-                projects, cost, approvers, next_budget
+                projects, cost, approvers, artificial_budget
             )
-            next_cost = sum(cost[project_id] for project_id in next_winners)
-            if next_cost <= total_budget:
-                artificial_budget = next_budget
-                winners = next_winners
-                current_cost = next_cost
-            else:
-                break
+            if sum(cost[project_id] for project_id in next_winners) > total_budget:
+                return winners
+            winners = next_winners
 
-        return winners
+        raise OutcomeUnverifiable(
+            "Equal Shares Add1 reached the Checker time limit while testing virtual budgets."
+        )
 
     def _compute_utilitarian_completion_winners(self, cost, approvers, already_winners=None):
         """Greedy/utilitarian completion used by the Equal Shares comparison step."""
         winners = list(already_winners or [])
         winner_set = set(winners)
         current_cost = sum(cost[project_id] for project_id in winners)
-        total_budget = int(math.floor(self._parse_numeric(self.meta["budget"])))
+        total_budget = Fraction(self._parse_amount(self.meta["budget"]))
 
         sorted_projects = sorted(
             self.projects.keys(),
@@ -293,7 +320,7 @@ class Checker:
             reverse=True,
         )
         for project_id in sorted_projects:
-            if project_id in winner_set:
+            if project_id in winner_set or cost[project_id] == self.SENTINEL_PROJECT_COST:
                 continue
             if current_cost + cost[project_id] > total_budget:
                 continue
@@ -356,7 +383,7 @@ class Checker:
     def verify_equalshares_selected(self, add1=False, comparison_step=False) -> None:
         """Validate project selection according to the Method of Equal Shares."""
         cost = {
-            project_id: int(math.floor(self._parse_numeric(project_data["cost"])))
+            project_id: Fraction(self._parse_amount(project_data["cost"]))
             for project_id, project_data in self.projects.items()
         }
         approvers = self._build_approval_approvers()
@@ -449,7 +476,7 @@ class Checker:
                     error_type, f"in project: `{project_id}`, cost: `{cost}`"
                 )
                 # replace it to continue with other checks
-                self.projects[project_id]["cost"] = str(cost).split(",")[0]
+                self.projects[project_id]["cost"] = str(cost).replace(",", ".")
 
     def check_budgets(self) -> None:
         """
@@ -457,25 +484,20 @@ class Checker:
         """
         budget_spent = 0
         all_projects_cost = 0
-        # Handle budget field - convert to string first, then to float for calculations
-        budget_str = str(self.meta["budget"]).replace(",", ".")
-
-        # Handle empty budget values
         try:
-            budget_available = math.floor(float(budget_str)) if budget_str else 0
-        except (ValueError, TypeError):
+            budget_available = self._parse_amount(self.meta["budget"] or 0)
+        except ValueError:
             budget_available = 0
 
         for project_id, project_data in self.projects.items():
             selected = int(project_data.get("selected") or 0)
-            cost = self._parse_numeric(project_data["cost"])
-            project_cost = math.floor(cost)
+            project_cost = self._parse_amount(project_data["cost"])
             all_projects_cost += project_cost
 
             if selected == 1:
                 budget_spent += project_cost
 
-            if cost == self.SENTINEL_PROJECT_COST:
+            if project_cost == self.SENTINEL_PROJECT_COST:
                 if selected in (1, 2, 3):
                     self.add_error(
                         "selected sentinel-cost project",
@@ -487,6 +509,10 @@ class Checker:
                         f"Project `{project_id}` uses `{self.SENTINEL_PROJECT_COST}` as a marker for exclusion from funding.",
                         level="information",
                     )
+            elif project_cost < 0:
+                self.add_error(
+                    "negative project cost", f"Project `{project_id}` has cost `{project_cost}`."
+                )
             elif project_cost == 0:
                 self.add_error(
                     "project with no cost", f"project: `{project_id}` has no cost!"
@@ -502,12 +528,14 @@ class Checker:
                 "budget exceeded",
                 f"Budget: `{budget_available}`, cost of selected projects: {budget_spent}",
             )
+        budget_label = f"{budget_available:,}".replace(",", " ")
+        total_cost_label = f"{all_projects_cost:,}".replace(",", " ")
         if self.meta.get("fully_funded"):
             if int(self.meta["fully_funded"]) == 1:
                 if budget_available < all_projects_cost:
                     self.add_error(
                         "wrong fully_funded flag",
-                        f"budget: {utils.get_str_with_sep_from(budget_available)}, lower than cost of all projects: {utils.get_str_with_sep_from(all_projects_cost)}",
+                        f"budget: {budget_label}, lower than cost of all projects: {total_cost_label}",
                     )
                 return
             else:
@@ -520,13 +548,15 @@ class Checker:
         if self.threshold <= 0 and budget_available >= all_projects_cost:
             self.add_error(
                 "all projects funded",
-                f"budget: {utils.get_str_with_sep_from(budget_available)}, cost of all projects: {utils.get_str_with_sep_from(all_projects_cost)}",
+                f"budget: {budget_label}, cost of all projects: {total_cost_label}",
             )
         # check if unused budget
         budget_remaining = budget_available - budget_spent
 
         # Only these rules require filling any leftover budget greedily.
         if self.meta.get("rule") not in {"greedy", "greedy-threshold"}:
+            return
+        if any(self.meta.get(field) for field in self.LOCAL_BUDGET_LIMITS):
             return
         if any(project.get("selected") in (None, "") for project in self.projects.values()):
             return
@@ -542,7 +572,9 @@ class Checker:
                 project_score = float(score)
                 if self.threshold > 0 and project_score < self.threshold:
                     continue
-                project_cost = int(math.floor(self._parse_numeric(project_data["cost"])))
+                project_cost = self._parse_amount(project_data["cost"])
+                if project_cost == self.SENTINEL_PROJECT_COST:
+                    continue
                 unselected_projects.append((project_id, project_cost, project_score))
 
         # Sort by votes/score (descending) to prioritize best projects
@@ -618,18 +650,23 @@ class Checker:
             )
 
     def check_duplicated_votes(self) -> None:
-        """
-        Check for duplicated votes within each voter's submission.
-
-        Iterates through the votes for each voter and identifies if any voter has
-        submitted duplicate project IDs in their vote list.
-        """
+        """Show repeated project entries without inferring the source's ballot rules."""
         for voter, vote_data in self.votes.items():
-            votes = self._split_list_field(vote_data["vote"])
-            if len(votes) > len(set(votes)):
-                error_type = "vote with duplicated projects"
-                details = f"duplicated projects in a vote: Voter ID: `{voter}`, vote: `{votes}`."
-                self.add_error(error_type, details)
+            projects = self._split_list_field(vote_data["vote"])
+            if len(projects) == len(set(projects)):
+                continue
+            seen = set()
+            repeated = set()
+            for project_id in projects:
+                if project_id in seen:
+                    repeated.add(project_id)
+                seen.add(project_id)
+            self.add_error(
+                "repeated projects on a ballot",
+                f"Voter ID `{voter}` lists these projects more than once: "
+                f"{', '.join(sorted(repeated))}. The tally includes the repeated entries.",
+                level="information",
+            )
 
     def check_vote_list_whitespace(self) -> None:
         """Reject whitespace around commas in comma-separated fields.
@@ -799,11 +836,18 @@ class Checker:
         Count scores for each project and compare with the scores listed
         in the PROJECTS section. Log discrepancies for inconsistent data.
         """
-        self.counted_scores = utils.count_points_per_project(self.votes)
+        default_score = (
+            int(self.meta.get("default_score") or 0)
+            if self.meta.get("vote_type") == "scoring"
+            else 0
+        )
+        self.counted_scores = utils.count_points_per_project(
+            self.votes, self.projects, default_score
+        )
         for project_id, project_info in self.projects.items():
             counted_votes = self.counted_scores[project_id]
 
-            if not int(project_info.get("score", 0) or 0) == int(counted_votes or 0):
+            if int(project_info.get("score", 0) or 0) != counted_votes:
                 error_type = f"different values in scores"
                 file_score = project_info.get("score", 0)
                 details = f"project: `{project_id}` file scores (in PROJECTS section): `{file_score}` vs counted: {counted_votes}"
@@ -830,7 +874,17 @@ class Checker:
             self.add_error(error_type, details, level="warnings")
         if self.votes_in_projects:
             self.check_if_correct_votes_number()
-        if self.scores_in_projects:
+        self.scoring_points_missing = self.meta.get("vote_type") == "scoring" and any(
+            not vote.get("points") for vote in self.votes.values()
+        )
+        if self.scoring_points_missing:
+            self.add_error(
+                "scoring points unavailable",
+                "Some scoring ballots omit points. Their project choices can be counted. "
+                "The reported project scores cannot be checked against those ballots.",
+                level="information",
+            )
+        elif self.scores_in_projects:
             self.check_if_correct_scores_number()
 
     def check_selected_threshold(self) -> None:
@@ -864,7 +918,7 @@ class Checker:
         if not vote_type:
             return
 
-        requires_points = vote_type in {"cumulative", "scoring"}
+        requires_points = vote_type == "cumulative"
         forbids_points = vote_type in {"approval", "choose-1"}
         incompatible_meta_fields = {
             "approval": {"min_points", "max_points", "min_sum_points", "max_sum_points", "default_score"},
@@ -1146,6 +1200,22 @@ class Checker:
         self.check_label_consistency()
         self.check_comment_format()
 
+        local_limits = sorted(
+            field for field in (
+                "budget_per_category", "budget_per_neighborhood", "budget_per_neighbourhood",
+                "min_length_per_category", "max_length_per_category",
+                "min_sum_cost_per_category", "max_sum_cost_per_category",
+            )
+            if self.meta.get(field)
+        )
+        if local_limits:
+            self.add_error(
+                "local limits in META",
+                f"The file declares {', '.join(local_limits)}. "
+                "Checker covers the general ballot and budget checks. These local limits need separate verification.",
+                level="information",
+            )
+
         coordinates = []
         for project in self.projects.values():
             lat_val = project.get("latitude")
@@ -1193,7 +1263,7 @@ class Checker:
                 file_selected[project_id] = row
             if int(project_dict["selected"]) == 3:
                 extra_selected[project_id] = row
-            if get_rule_projects:
+            if get_rule_projects and project_cost != self.SENTINEL_PROJECT_COST:
                 if budget >= project_cost:
                     rule_selected[project_id] = row
                     budget -= project_cost
@@ -1214,6 +1284,7 @@ class Checker:
                 (project_id, row)
                 for project_id, row in projects.items()
                 if project_id not in rule_selected
+                and self._parse_amount(projects[project_id]["cost"]) != self.SENTINEL_PROJECT_COST
             ]
             expected_extra_ids = [
                 project_id
@@ -1263,41 +1334,92 @@ class Checker:
             return False
         return True
 
-    def _greedy_winner_ids(self, budget, projects, results, threshold):
+    def _greedy_winner_ids(self, budget, projects, results, threshold, no_skip=False):
         """Apply greedy to projects already ordered by descending votes or score."""
         winners = set()
         for project_id, project in projects.items():
-            score = float(project[results])
-            cost = float(project["cost"])
-            if score >= threshold and budget >= cost:
+            score = int(project[results])
+            cost = self._parse_amount(project["cost"])
+            if score < threshold or cost == self.SENTINEL_PROJECT_COST:
+                continue
+            if budget >= cost:
                 winners.add(project_id)
                 budget -= cost
+            elif no_skip:
+                break
         return winners
 
     def verify_greedy_selected(
         self, budget, projects, results, threshold=0, rule_name="greedy"
     ) -> None:
-        """Validate the recorded winners against the declared greedy rule."""
-        winners = self._greedy_winner_ids(budget, projects, results, threshold)
+        """Verify greedy winners while accounting for ties in the published totals."""
+        no_skip = rule_name == "greedy-no-skip"
+        winners = self._greedy_winner_ids(budget, projects, results, threshold, no_skip)
         selected = {
             project_id
             for project_id, project in projects.items()
             if int(project["selected"]) == 1
         }
+        remaining = budget
+        stopped = False
+        tied_groups = []
+        preferred_order = {}
+        score_groups = groupby(projects, key=lambda project_id: int(projects[project_id][results]))
+        for score, records in score_groups:
+            group = list(records)
+            costs = {
+                project_id: self._parse_amount(projects[project_id]["cost"])
+                for project_id in group
+            }
+            if score >= threshold and not stopped:
+                eligible = {
+                    project_id for project_id in group
+                    if costs[project_id] != self.SENTINEL_PROJECT_COST
+                }
+                picked = selected & eligible
+                others = eligible - selected
+                affordable_others = any(costs[project_id] <= remaining for project_id in others)
+                if len(eligible) > 1 and (affordable_others or (no_skip and picked and others)):
+                    tied_groups.append(f"{score}: {', '.join(sorted(eligible))}")
+                remaining -= sum(costs[project_id] for project_id in picked)
+                stopped = no_skip and any(costs[project_id] > remaining for project_id in others)
+
+            if winners != selected:
+                # Any feasible order can put the recorded winners first at their
+                # score level. No-skip can then stop at the most expensive loser.
+                ordering = sorted(
+                    group,
+                    key=lambda project_id: (
+                        project_id not in selected,
+                        -costs[project_id] if no_skip else 0,
+                    ),
+                )
+                preferred_order.update((project_id, projects[project_id]) for project_id in ordering)
+
+        compatible = winners == selected
+        if not compatible and tied_groups:
+            compatible = self._greedy_winner_ids(
+                budget, preferred_order, results, threshold, no_skip
+            ) == selected
+        if compatible:
+            if tied_groups:
+                details = "The recorded selection is possible under the declared rule. "
+                details += "Tied votes or scores can change the selection (" + "; ".join(tied_groups) + ")."
+                raise OutcomeUnverifiable(details)
+            return
+
         should_be_selected = winners - selected
         shouldnt_be_selected = selected - winners
-
-        if should_be_selected or shouldnt_be_selected:
-            parts = []
-            if should_be_selected:
-                parts.append(
-                    f"Projects not selected but should be: {', '.join(sorted(should_be_selected))}"
-                )
-            if shouldnt_be_selected:
-                parts.append(
-                    f"Projects selected but shouldn't be: {', '.join(sorted(shouldnt_be_selected))}"
-                )
-            self.add_error(f"{rule_name} rule not followed", ". ".join(parts))
+        parts = []
+        if should_be_selected:
+            parts.append(
+                f"Projects not selected but should be: {', '.join(sorted(should_be_selected))}"
+            )
+        if shouldnt_be_selected:
+            parts.append(
+                f"Projects selected but shouldn't be: {', '.join(sorted(shouldnt_be_selected))}"
+            )
+        self.add_error(f"{rule_name} rule not followed", ". ".join(parts))
 
     def report_greedy_reference(self) -> None:
         """Compare a local allocation with ordinary greedy using the recorded totals."""
@@ -1321,7 +1443,7 @@ class Checker:
 
         selected = {project_id for project_id, value in selection.items() if value != 0}
         try:
-            budget = self._parse_numeric(self.meta["budget"])
+            budget = self._parse_amount(self.meta["budget"])
             winners = self._greedy_winner_ids(
                 budget, projects, self.results_field, self.threshold
             )
@@ -1348,69 +1470,26 @@ class Checker:
     def verify_greedy_no_skip_selected(
         self, budget, projects, results, threshold=0
     ) -> None:
-        """
-        Validate project selection according to greedy-no-skip rules.
-
-        In the greedy-no-skip algorithm, projects are sorted by votes/score (descending),
-        and the algorithm selects projects that fit within the budget. However, unlike
-        standard greedy, the algorithm STOPS immediately when it encounters the first
-        project that does not fit, even if subsequent projects would fit.
-
-        Args:
-            budget (float): Available budget for funding projects.
-            projects (dict): Dictionary of projects with details such as cost and selection status.
-            results (str): Field to use for result comparison (e.g., votes or score).
-            threshold (int): Minimum votes/score a project must have to be considered (default is 0).
-
-        Logs discrepancies where:
-        - Projects that should be selected are not.
-        - Projects that should not be selected are selected.
-        """
-        selected_projects = {
-            project_id
-            for project_id, project in projects.items()
-            if int(project["selected"]) == 1
-        }
-        greedy_no_skip_winners = set()
-
-        for project_id, project_dict in projects.items():
-            project_score = float(project_dict[results])
-            project_cost = float(project_dict["cost"])
-
-            # Only consider projects above threshold for greedy-no-skip selection
-            if project_score >= threshold:
-                if project_cost == self.SENTINEL_PROJECT_COST:
-                    # Sentinel costs mark withdrawn/artificially excluded projects.
-                    # Skip them without stopping greedy-no-skip.
-                    continue
-                if budget >= project_cost:
-                    greedy_no_skip_winners.add(project_id)
-                    budget -= project_cost
-                else:
-                    # Stop immediately - don't consider any more projects
-                    break
-
-        should_be_selected = greedy_no_skip_winners - selected_projects
-        shouldnt_be_selected = selected_projects - greedy_no_skip_winners
-
-        if should_be_selected or shouldnt_be_selected:
-            error_type = "greedy-no-skip rule not followed"
-            parts = []
-            if should_be_selected:
-                parts.append(
-                    f"Projects not selected but should be: {', '.join(sorted(should_be_selected))}"
-                )
-            if shouldnt_be_selected:
-                parts.append(
-                    f"Projects selected but shouldn't be: {', '.join(sorted(shouldnt_be_selected))}"
-                )
-            details = ". ".join(parts)
-            self.add_error(error_type, details)
+        self.verify_greedy_selected(budget, projects, results, threshold, "greedy-no-skip")
 
     def verify_selected(self) -> None:
         """Record whether the declared rule could reproduce the published selection."""
         rule = self.meta.get("rule", "")
         if not self.validate_rule(rule):
+            return
+
+        has_threshold = "min_project_score_threshold" in self.meta
+        if rule == "greedy" and has_threshold:
+            self.add_error(
+                "incorrect rule with threshold",
+                "Rule is 'greedy' but 'min_project_score_threshold' is set. Use 'greedy-threshold'.",
+            )
+            return
+        if rule == "greedy-threshold" and not has_threshold:
+            self.add_error(
+                "missing threshold field",
+                "Rule is 'greedy-threshold', but META is missing 'min_project_score_threshold'.",
+            )
             return
 
         selected = [project.get("selected") for project in self.projects.values()]
@@ -1442,13 +1521,18 @@ class Checker:
             )
 
         poznan = rule == "greedy-custom" and self.meta.get("unit") == "Poznań"
-        if rule in {"greedy-custom", "greedy-exclusive"}:
+        local_budget_limits = any(self.meta.get(field) for field in self.LOCAL_BUDGET_LIMITS)
+        if rule.startswith("greedy") and (
+            local_budget_limits or rule in {"greedy-custom", "greedy-exclusive"}
+        ):
             self.report_greedy_reference()
-        if rule == "greedy-exclusive" or (rule == "greedy-custom" and not poznan):
-            self.outcome = {
-                "status": "unverified",
-                "reason": f"Checker cannot reproduce the local allocation logic for '{rule}' from this file.",
-            }
+        if local_budget_limits or rule == "greedy-exclusive" or (rule == "greedy-custom" and not poznan):
+            reason = (
+                "The file declares local budget limits that Checker cannot apply to the outcome."
+                if local_budget_limits
+                else f"Checker cannot reproduce the local allocation logic for '{rule}' from this file."
+            )
+            self.outcome = {"status": "unverified", "reason": reason}
             return
 
         equalshares = rule.startswith("equalshares")
@@ -1475,40 +1559,34 @@ class Checker:
                 }
                 return
 
-        has_threshold = "min_project_score_threshold" in self.meta
-        if rule == "greedy" and has_threshold:
-            self.add_error(
-                "incorrect rule with threshold",
-                "Rule is 'greedy' but 'min_project_score_threshold' is set. Use 'greedy-threshold'.",
-            )
-            return
-        if rule == "greedy-threshold" and not has_threshold:
-            self.add_error(
-                "missing threshold field",
-                "Rule is 'greedy-threshold', but META is missing 'min_project_score_threshold'.",
-            )
+        if not equalshares and self.scores_in_projects and self.scoring_points_missing:
+            self.outcome = {
+                "status": "unverified",
+                "reason": "Some scoring ballots omit points needed to verify the totals used for ranking.",
+            }
             return
 
-        errors_before = self.error_counters.copy()
-        if equalshares:
-            self.verify_equalshares_selected(
-                add1="/add1" in rule, comparison_step=rule.endswith("-comparison")
-            )
-        else:
-            projects = utils.sort_projects_by_results(self.projects)
-            budget = self._parse_numeric(self.meta["budget"] or 0)
-            if poznan:
-                self.verify_poznan_selected(budget, projects, self.results_field)
-            elif rule == "greedy-no-skip":
-                self.verify_greedy_no_skip_selected(
-                    budget, projects, self.results_field, self.threshold
+        errors_before = sum(map(len, self.file_results["errors"].values()))
+        try:
+            if equalshares:
+                self.verify_equalshares_selected(
+                    add1="/add1" in rule, comparison_step=rule.endswith("-comparison")
                 )
             else:
-                self.verify_greedy_selected(
-                    budget, projects, self.results_field, self.threshold, rule
-                )
+                projects = utils.sort_projects_by_results(self.projects)
+                budget = self._parse_amount(self.meta["budget"] or 0)
+                if poznan:
+                    self.verify_poznan_selected(float(budget), projects, self.results_field)
+                else:
+                    self.verify_greedy_selected(
+                        budget, projects, self.results_field, self.threshold, rule
+                    )
+        except OutcomeUnverifiable as error:
+            self.add_error("outcome verification limits", str(error), level="information")
+            self.outcome = {"status": "unverified", "reason": str(error)}
+            return
 
-        if errors_before != self.error_counters:
+        if errors_before != sum(map(len, self.file_results["errors"].values())):
             self.outcome = {
                 "status": "mismatch",
                 "reason": "The published selection differs from the outcome calculated using the declared rule.",
@@ -1898,11 +1976,11 @@ class Checker:
         self.check_number_of_votes()
         self.check_number_of_projects()
         self.check_vote_list_whitespace()
+        self.check_duplicated_votes()
         self.check_vote_length()
         self.check_vote_type_constraints()
         self.check_approval_cost_constraints()
         self.check_votes_for_invalid_projects()
-        # TODO check min/max points
         self.check_votes_and_scores()
         self.check_selected_threshold()
         self.verify_selected()

@@ -96,6 +96,100 @@ voter_id;vote
 
         return content
 
+    def test_repeated_project_is_reported_as_information(self):
+        content = self.create_test_pb_content(
+            rule="greedy", selected_projects=[1, 2], budget=700
+        ).replace("1;300;10;", "1;300;11;").replace("1;1,2,3\n", "1;1,1,2,3\n")
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertFalse(report["errors"])
+        self.assertFalse(report["warnings"])
+        self.assertIn("repeated projects on a ballot", report["information"])
+
+    def test_missing_threshold_is_an_error_without_selected_column(self):
+        content = self.create_test_pb_content(rule="greedy-threshold")
+        projects, ballots = content.split("VOTES\n")
+        without_selection = "\n".join(row.rsplit(";", 1)[0] for row in projects.splitlines()[-4:])
+        content = projects.split("PROJECTS\n")[0] + "PROJECTS\n" + without_selection + "\nVOTES\n" + ballots
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertIn("missing threshold field", report["errors"])
+
+    def test_greedy_ties_explain_compatible_results_and_keep_true_errors(self):
+        for rule in ("greedy", "greedy-no-skip"):
+            for selected in ([1, 2], [1, 3], [2, 3]):
+                with self.subTest(rule=rule, selected=selected):
+                    content = self.create_test_pb_content(
+                        rule=rule, selected_projects=selected, budget=700
+                    ).replace("3;200;5;", "3;200;6;").replace("10;1\n", "10;1,3\n")
+
+                    report = self.checker.process_files([content])[1]["results"]
+
+                    if 1 in selected:
+                        self.assertFalse(report["errors"])
+                        self.assertFalse(report["warnings"])
+                        self.assertEqual(report["outcome"]["status"], "unverified")
+                        self.assertIn("outcome verification limits", report["information"])
+                    else:
+                        self.assertIn(f"{rule} rule not followed", report["errors"])
+                        self.assertEqual(report["outcome"]["status"], "mismatch")
+
+    def test_explicit_local_budget_limits_make_greedy_a_reference(self):
+        content = self.create_test_pb_content(
+            rule="greedy", selected_projects=[1, 3], budget=700, include_comment=False
+        ).replace("date_end;2024", "date_end;2024\nbudget_per_category;A:300,B:400")
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertFalse(report["errors"])
+        self.assertFalse(report["warnings"])
+        self.assertEqual(report["outcome"]["status"], "unverified")
+        self.assertIn("standard greedy reference", report["information"])
+        self.assertIn("local limits in META", report["information"])
+
+    def test_fractional_costs_count_toward_budget(self):
+        content = self.create_test_pb_content(
+            rule="unknown", selected_projects=[1, 2], budget=700
+        ).replace("1;300;", "1;300.99;").replace("2;400;", "2;400.99;")
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertIn("budget exceeded", report["errors"])
+        self.assertIn("701.98", report["errors"]["budget exceeded"][1])
+
+    def test_scoring_default_applies_to_projects_omitted_from_ballots(self):
+        content = self.create_test_pb_content(
+            rule="unknown", selected_projects=[1, 2], budget=700, include_comment=False
+        ).replace("vote_type;approval", "vote_type;scoring").replace(
+            "date_end;2024", "date_end;2024\ndefault_score;2"
+        )
+        content = content.replace("cost;votes;name", "cost;votes;score;name")
+        content = content.replace("300;10;Project A", "300;10;14;Project A")
+        content = content.replace("400;6;Project B", "400;6;18;Project B")
+        content = content.replace("200;5;Project C", "200;5;19;Project C")
+        projects, ballots = content.split("voter_id;vote\n")
+        scored_ballots = ["voter_id;vote;points"]
+        for ballot in ballots.splitlines():
+            points = ",".join("1" for _ in ballot.split(";")[1].split(","))
+            scored_ballots.append(f"{ballot};{points}")
+        content = projects + "\n".join(scored_ballots)
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertFalse(report["errors"])
+
+    def test_add1_stops_when_all_projects_with_support_fit(self):
+        content = self.create_test_pb_content(
+            rule="equalshares/add1", selected_projects=[1, 2], budget=700
+        ).replace("3;200;5;", "3;200;0;").replace(",3", "")
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertFalse(report["errors"])
+        self.assertEqual(report["outcome"]["status"], "verified")
+
     def test_rule_unknown(self):
         content = self.create_test_pb_content(rule="unknown")
         report = self.checker.process_files([content])[1]["results"]

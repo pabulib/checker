@@ -1,4 +1,5 @@
 from collections import defaultdict
+from decimal import Decimal
 
 
 def get_str_with_sep_from(number):
@@ -25,20 +26,23 @@ def create_points_based_on_vote_length(projects):
     return points
 
 
-def count_points_per_project(votes):
+def count_points_per_project(votes, projects=(), default_score=0):
     counted_scores = defaultdict(int)
-    for _, vote in votes.items():
-        # Vote strength, if not defined 1 is default
-        projects = [project.strip() for project in vote["vote"].split(",") if project.strip()]
-        try:
+    if default_score:
+        counted_scores.update({project_id: default_score * len(votes) for project_id in projects})
+
+    for vote in votes.values():
+        choices = [project.strip() for project in vote["vote"].split(",") if project.strip()]
+        if "points" in vote:
             points = [point.strip() for point in vote["points"].split(",") if point.strip()]
-        except KeyError:
-            points = create_points_based_on_vote_length(projects)
-        for project, point in zip(projects, points):
-            parsed_point = float(point)
-            if parsed_point.is_integer():
-                parsed_point = int(parsed_point)
-            counted_scores[project] += parsed_point
+        else:
+            points = create_points_based_on_vote_length(choices)
+        for project, point in zip(choices, points):
+            try:
+                points_awarded = int(point)
+            except ValueError:
+                points_awarded = Decimal(point)
+            counted_scores[project] += points_awarded - default_score
     return counted_scores
 
 
