@@ -97,24 +97,11 @@ voter_id;vote
         return content
 
     def test_rule_unknown(self):
-        """Test that 'unknown' rule produces a warning."""
         content = self.create_test_pb_content(rule="unknown")
-
-        results = self.checker.process_files([content])
-
-        # Get the results for the test instance (identifier is 1 when processing content)
-        test_results = results[1]["results"]
-
-        # Check that a warning was added
-        self.assertIn("warnings", test_results)
-        self.assertIn("rule validation skipped", test_results["warnings"])
-
-        # Verify warning message
-        warning = test_results["warnings"]["rule validation skipped"][1]
-        self.assertIn("unknown", warning.lower())
-        self.assertIn("cannot be verified", warning.lower())
-
-        print("✓ Test passed: 'unknown' rule produces correct warning")
+        report = self.checker.process_files([content])[1]["results"]
+        self.assertEqual(report["outcome"]["status"], "unverified")
+        self.assertIn("unknown", report["outcome"]["reason"])
+        self.assertNotIn("rule validation skipped", report["warnings"])
 
     def test_rule_equalshares(self):
         """Test that 'equalshares' validates a correct MES winner set."""
@@ -492,22 +479,10 @@ v4;c
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
 
-        # Should have warning, not error
-        self.assertIn("warnings", test_results)
-        self.assertIn("greedy-exclusive potential mismatch", test_results["warnings"])
-
-        # Should NOT have error
-        errors = test_results.get("errors", {})
-        self.assertNotIn("greedy rule not followed", errors)
-
-        warning = test_results["warnings"]["greedy-exclusive potential mismatch"][1]
-        self.assertIn("greedy", warning.lower())
-        self.assertIn("hierarchy", warning.lower())
-        # Should include project details
-        self.assertIn("2", warning)  # Project 2 should be mentioned as missing
-        self.assertIn("3", warning)  # Project 3 should be mentioned as wrongly selected
-
-        print("✓ Test passed: 'greedy-exclusive' produces warning for mismatch")
+        self.assertEqual(test_results["outcome"]["status"], "unverified")
+        self.assertIn("greedy-exclusive", test_results["outcome"]["reason"])
+        self.assertNotIn("greedy-exclusive potential mismatch", test_results["warnings"])
+        self.assertNotIn("greedy rule not followed", test_results["errors"])
 
     def test_rule_greedy_custom_missing_comment(self):
         """Test that 'greedy-custom' warns when comment field is missing."""
@@ -520,9 +495,9 @@ v4;c
 
         # Should have warning for missing comment
         self.assertIn("warnings", test_results)
-        self.assertIn("missing comment for greedy-custom", test_results["warnings"])
+        self.assertIn("missing comment for greedy-custom", test_results["suggestions"])
 
-        warning = test_results["warnings"]["missing comment for greedy-custom"][1]
+        warning = test_results["suggestions"]["missing comment for greedy-custom"][1]
         self.assertIn("comment", warning.lower())
 
         print("✓ Test passed: 'greedy-custom' warns about missing comment")
@@ -542,21 +517,10 @@ v4;c
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
 
-        # Should have warning, not error
-        self.assertIn("warnings", test_results)
-        self.assertIn("greedy-custom cannot be verified", test_results["warnings"])
-
-        # Should NOT have error
-        errors = test_results.get("errors", {})
-        self.assertNotIn("greedy rule not followed", errors)
-
-        warning = test_results["warnings"]["greedy-custom cannot be verified"][1]
-        self.assertIn("custom", warning.lower())
-        # Should include project details
-        self.assertIn("2", warning)  # Project 2 should be mentioned as missing
-        self.assertIn("3", warning)  # Project 3 should be mentioned as wrongly selected
-
-        print("✓ Test passed: 'greedy-custom' produces warning for custom logic")
+        self.assertEqual(test_results["outcome"]["status"], "unverified")
+        self.assertIn("greedy-custom", test_results["outcome"]["reason"])
+        self.assertNotIn("greedy-custom cannot be verified", test_results["warnings"])
+        self.assertNotIn("greedy rule not followed", test_results["errors"])
 
     def test_rule_greedy_custom_poznan(self):
         """Test that 'greedy-custom' with Poznań unit uses Poznań-specific validation."""
@@ -643,6 +607,7 @@ voter_id;vote
 
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
+        self.assertEqual(test_results["outcome"]["status"], "unverified")
 
         # Should have no errors and no warnings about mismatch
         warnings = test_results.get("warnings", {})
@@ -666,6 +631,7 @@ voter_id;vote
 
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
+        self.assertEqual(test_results["outcome"]["status"], "unverified")
 
         # Should have no errors
         errors = test_results.get("errors", {})
@@ -774,13 +740,9 @@ voter_id;vote
         errors = test_results.get("errors", {})
         self.assertNotIn("greedy rule not followed", errors)
 
-        warnings = test_results.get("warnings", {})
-        self.assertIn("missing selected field in projects", warnings)
-        warning = warnings["missing selected field in projects"][1]
-        self.assertIn("not formally obligatory", warning)
-        self.assertIn("super important", warning)
-
-        print("✓ Test passed: no selected field - warning emitted and validation skipped")
+        self.assertEqual(test_results["outcome"]["status"], "unverified")
+        self.assertIn("selected", test_results["outcome"]["reason"])
+        self.assertNotIn("missing selected field in projects", test_results["warnings"])
 
 
 if __name__ == "__main__":

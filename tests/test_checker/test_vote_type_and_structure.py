@@ -124,7 +124,7 @@ v1;1, 2
 
         self.assertIn("whitespace around vote separator", errors)
         self.assertIn(
-            "Project IDs must be separated with commas and no surrounding whitespace.",
+            "Remove spaces next to commas: `1,2`.",
             errors["whitespace around vote separator"][1],
         )
 
@@ -215,10 +215,13 @@ v1 ;1
 
         self.assertIn("file structure error", errors)
         details = " ".join(errors["file structure error"].values())
-        self.assertIn("META value for key 'description'", details)
+        suggestions = results[1]["results"]["suggestions"]
+        trim_details = " ".join(suggestions["trim surrounding whitespace"].values())
+        self.assertNotIn("META field 'description'", details)
+        self.assertIn("META field 'description'", trim_details)
         self.assertIn("PROJECTS header column 2", details)
-        self.assertIn("PROJECTS project_id", details)
-        self.assertIn("VOTES voter_id", details)
+        self.assertRegex(details, r"PROJECTS row \d+ project_id")
+        self.assertRegex(details, r"VOTES row \d+ voter_id")
 
     def test_cumulative_requires_points_for_each_vote(self):
         content = """META

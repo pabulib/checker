@@ -265,7 +265,7 @@ class TestCheckerUnit(unittest.TestCase):
         self.checker.check_fields()
 
         # Check for field order error (now includes all fields, not just the present ones)
-        warnings = self.checker.file_results["warnings"].get("wrong meta fields order")
+        warnings = self.checker.file_results["suggestions"].get("wrong meta fields order")
         self.assertEqual(
             warnings[1],
             "correct order should be: ['description', 'country', 'unit', 'instance', 'num_projects', 'num_votes', 'budget', 'vote_type', 'rule', 'date_begin', 'date_end']",

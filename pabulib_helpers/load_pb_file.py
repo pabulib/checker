@@ -50,16 +50,22 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
     scores_in_projects = False
     parse_errors = []
     parse_warnings = []
+    trim_suggestions = []
     section_sequence = []
     seen_sections = set()
 
-    def record_surrounding_whitespace(raw_value: str, location: str) -> None:
-        """Report cell-boundary whitespace before normalizing parsed values."""
-        value = str(raw_value)
-        if value and value != value.strip():
-            parse_errors.append(
-                f"{location} contains leading or trailing whitespace: {value!r}."
-            )
+    def record_surrounding_whitespace(
+        value: str, location: str, free_text: bool = False
+    ) -> None:
+        """Report cell-boundary whitespace without changing internal spacing."""
+        trimmed = value.strip()
+        if value == trimmed:
+            return
+        detail = f"{location}: trim surrounding whitespace from {value!r} to {trimmed!r}."
+        if free_text and trimmed:
+            trim_suggestions.append(detail)
+        else:
+            parse_errors.append(detail)
 
     # Use StringIO to simulate file-like behavior for csv.reader
     rows = list(csv.reader(StringIO("\n".join(lines)), delimiter=";"))
@@ -155,7 +161,9 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
             if key in meta:
                 parse_errors.append(f"Duplicated META key '{key}'.")
             raw_value = row[1] if len(row) > 1 else ""
-            record_surrounding_whitespace(raw_value, f"META value for key '{key}'")
+            record_surrounding_whitespace(
+                raw_value, f"META field '{key}'", key in {"description", "comment"}
+            )
             original_value = raw_value.strip()
             value = original_value if original_value else ""
             meta[key] = value
@@ -179,7 +187,7 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
 
         if section == "projects":
             project_id = first_cell
-            record_surrounding_whitespace(row[0], "PROJECTS project_id")
+            record_surrounding_whitespace(row[0], f"PROJECTS row {row_index} project_id")
             if not project_id:
                 parse_errors.append("PROJECTS contains an empty project_id.")
                 continue
@@ -192,7 +200,8 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
                 raw_value = row[it + 1] if len(row) > it + 1 else ""
                 record_surrounding_whitespace(
                     raw_value,
-                    f"PROJECTS row '{project_id}' field '{key.strip()}'",
+                    f"PROJECTS row '{project_id}' field '{key}'",
+                    key in {"name", "description"},
                 )
                 original_value = raw_value.strip()
                 value = original_value if original_value else ""
@@ -202,7 +211,7 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
 
         if section == "votes":
             voter_id = first_cell
-            record_surrounding_whitespace(row[0], "VOTES voter_id")
+            record_surrounding_whitespace(row[0], f"VOTES row {row_index} voter_id")
             if not voter_id:
                 parse_errors.append("VOTES contains an empty voter_id.")
                 continue
@@ -274,5 +283,8 @@ def parse_pb_lines(lines: List[str]) -> Tuple[Dict, Dict, Dict, bool, bool]:
         meta["__parse_errors__"] = parse_errors
     if parse_warnings:
         meta["__parse_warnings__"] = parse_warnings
+
+    if trim_suggestions:
+        meta["__trim_suggestions__"] = trim_suggestions
 
     return meta, projects, votes, votes_in_projects, scores_in_projects

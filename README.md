@@ -65,7 +65,7 @@ Tracks the overall processing statistics:
 - `invalid`: Count of invalid files.
 
 ### 2. **Summary**
-Provides aggregated error and warning counts by type for all processed files. Example:
+Provides aggregated issue counts by type for all processed files. Example:
 ```json
 {
   "empty lines": 3,
@@ -78,8 +78,9 @@ Provides aggregated error and warning counts by type for all processed files. Ex
 Details the outcomes for each processed file. Includes:
 - `webpage_name`: Generated name based on metadata.
 - `results`:
-  - `File looks correct!` if no errors or warnings.
-  - Detailed errors and warnings if issues are found.
+  - `errors` for invalid data and `warnings` for possible data issues.
+  - `suggestions` for specific formatting and documentation changes.
+  - `outcome.status` records whether the Checker reproduced the selected projects from the data and declared rule. It can be `verified`, `unverified` (such as a missing `selected` column or an unsupported custom rule), `mismatch`, or `not_checked`. Use `outcome.reason` to explain the status when provided. File validity still depends on errors.
 
 ### Example Output
 #### Valid File

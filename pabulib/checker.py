@@ -64,7 +64,7 @@ class Checker:
             "metadata": {"processed": 0, "valid": 0, "invalid": 0},
             "summary": defaultdict(lambda: 0),
         }
-        self.error_levels = {"errors": {}, "warnings": {}}
+        self.error_levels = {"errors": {}, "warnings": {}, "suggestions": {}}
         self.error_counters = defaultdict(lambda: 1)
         self.counted_votes = defaultdict(int)
         self.counted_scores = defaultdict(int)
@@ -355,14 +355,6 @@ class Checker:
 
     def verify_equalshares_selected(self, add1=False, comparison_step=False) -> None:
         """Validate project selection according to the Method of Equal Shares."""
-        if self.meta.get("vote_type") != "approval":
-            self.add_error(
-                "equalshares unsupported vote_type",
-                f"Rule '{self.meta.get('rule')}' currently supports only approval ballots in the checker.",
-                level="warnings",
-            )
-            return
-
         cost = {
             project_id: int(math.floor(self._parse_numeric(project_data["cost"])))
             for project_id, project_data in self.projects.items()
@@ -398,6 +390,8 @@ class Checker:
 
     def check_parsing_markers(self) -> None:
         """Promote parser-level structural diagnostics into checker results."""
+        for message in self.meta.get("__trim_suggestions__", []):
+            self.add_error("trim surrounding whitespace", message, level="suggestions")
         for message in self.meta.get("__parse_errors__", []):
             self.add_error("file structure error", message)
         for message in self.meta.get("__parse_warnings__", []):
@@ -538,25 +532,10 @@ class Checker:
         # check if unused budget
         budget_remaining = budget_available - budget_spent
 
-        # Get the rule to determine how to handle unused budget
-        rule = self.meta.get("rule", "")
-
-        # This check simulates a greedy fill of the remaining budget based on
-        # vote totals. That is meaningful only for greedy-style rules.
-        # For Equal Shares variants, leftover budget does not imply that an
-        # unselected project "should" be funded, so the warning would be
-        # misleading.
-        if rule not in (
-            "greedy",
-            "greedy-threshold",
-            "greedy-exclusive",
-            "greedy-custom",
-            "greedy-no-skip",
-        ):
+        # Only these rules require filling any leftover budget greedily.
+        if self.meta.get("rule") not in {"greedy", "greedy-threshold"}:
             return
-
-        # Skip unused budget check for greedy-no-skip - unused budget is expected
-        if rule == "greedy-no-skip":
+        if any(project.get("selected") in (None, "") for project in self.projects.values()):
             return
 
         # Get unselected projects that meet the threshold
@@ -596,23 +575,7 @@ class Checker:
             projects_str = ", ".join(map(str, fundable_projects))
             message = f"projects {projects_str} can be funded but are not selected"
 
-            # Determine level and message based on rule
-            if rule in ("greedy", "greedy-threshold"):
-                # For standard greedy, unused budget is an error
-                level = "errors"
-            elif rule in ("greedy-exclusive", "greedy-custom"):
-                # For other greedy variants, it's a warning with explanation
-                level = "warnings"
-                message += " (note: unused budget can be expected with non-standard greedy variants)"
-            else:
-                # For non-greedy rules, it's a warning
-                level = "warnings"
-
-            self.add_error(
-                "unused budget",
-                message,
-                level=level,
-            )
+            self.add_error("unused budget", message)
 
     def check_number_of_votes(self) -> None:
         """
@@ -696,7 +659,7 @@ class Checker:
 
         for section_name, records, field_names in sections:
             for record_id, record in records.items():
-                for field_name in field_names:
+                for field_name in sorted(field_names):
                     if field_name not in record:
                         continue
                     raw_value = str(record.get(field_name, ""))
@@ -706,12 +669,13 @@ class Checker:
                     if not any(item != item.strip() for item in items):
                         continue
 
+                    trimmed = ",".join(item.strip() for item in items)
                     if section_name == "VOTES" and field_name == "vote":
                         self.add_error(
                             "whitespace around vote separator",
                             (
                                 f"Voter ID: `{record_id}`, vote: `{raw_value}`. "
-                                "Project IDs must be separated with commas and no surrounding whitespace."
+                                f"Remove spaces next to commas: `{trimmed}`."
                             ),
                         )
                         continue
@@ -725,7 +689,7 @@ class Checker:
                         "whitespace around list separator",
                         (
                             f"{record_label}, field `{field_name}`: `{raw_value}`. "
-                            "List items must be separated with commas and no surrounding whitespace."
+                            f"If these are separate list entries, use `{trimmed}`. Check whether a comma belongs to a label before changing the file."
                         ),
                     )
 
@@ -1086,6 +1050,25 @@ class Checker:
                     level="warnings",
                 )
 
+    def check_category_list_items(self) -> None:
+        """Identify empty category or beneficiary entries without splitting labels at '/'."""
+        fields = [("META", "categories", self.meta.get("categories", ""))]
+        for project_id, project in self.projects.items():
+            for field in ("category", "beneficiaries"):
+                fields.append((f"PROJECTS row '{project_id}'", field, project.get(field, "")))
+
+        for location, field, value in fields:
+            if not value or "," not in value:
+                continue
+            items = value.split(",")
+            if any(not item.strip() for item in items):
+                cleaned = ",".join(self._split_list_field(value))
+                self.add_error(
+                    "empty entry in label list",
+                    f"{location} field '{field}': remove empty list entries. Suggested value: {cleaned!r}.",
+                    level="suggestions",
+                )
+
     def check_label_consistency(self) -> None:
         """Detect duplicate labels caused only by normalization differences."""
         inspected_fields = [
@@ -1145,6 +1128,7 @@ class Checker:
     def check_dataset_quality_warnings(self) -> None:
         """Run soft quality checks that do not invalidate the file."""
         self.check_declared_metadata_domains()
+        self.check_category_list_items()
         self.check_label_consistency()
         self.check_comment_format()
 
@@ -1420,181 +1404,106 @@ class Checker:
             self.add_error(error_type, details)
 
     def verify_selected(self) -> None:
-        """
-        Verify project selection based on the specified rules.
-
-        Determines the selection rule (e.g., Poznań, greedy) and validates the
-        selected projects against the available budget and rule-specific criteria.
-
-        Args:
-            None
-
-        Logs discrepancies where:
-        - Projects that should be selected are not.
-        - Projects that should not be selected are selected.
-        - No `selected` field is present in project data.
-        """
-        first_project = next(iter(self.projects.values()), {})
-        selected_field = first_project.get("selected")
-        if not selected_field:
-            self.add_error(
-                "missing selected field in projects",
-                "PROJECTS has no 'selected' field. Maybe 'selected' is not formally obligatory, but it is super important for checking data consistency, so rule compliance cannot be verified.",
-                level="warnings",
-            )
-            return
-
-        projects = utils.sort_projects_by_results(self.projects)
-        budget_str = str(self.meta["budget"]).replace(",", ".")
-
-        # Handle empty budget values
-        try:
-            budget = float(budget_str) if budget_str else 0.0
-        except (ValueError, TypeError):
-            budget = 0.0
-
+        """Record whether the declared rule could reproduce the published selection."""
         rule = self.meta.get("rule", "")
-
-        # Validate the rule value
         if not self.validate_rule(rule):
             return
 
-        # Handle rule-based validation
+        selected = [project.get("selected") for project in self.projects.values()]
+        if not any(value not in (None, "") for value in selected):
+            self.outcome = {
+                "status": "unverified",
+                "reason": "PROJECTS does not provide any selected values for the published outcome.",
+            }
+            return
+        if any(value in (None, "") for value in selected):
+            self.outcome = {
+                "status": "unverified",
+                "reason": "Some projects have no selected value. A complete selection is needed to verify the outcome.",
+            }
+            return
+
         if rule == "unknown":
-            error_type = "rule validation skipped"
-            details = "Rule is 'unknown', so rule compliance cannot be verified."
-            self.add_error(error_type, details, level="warnings")
+            self.outcome = {
+                "status": "unverified",
+                "reason": "META does not identify the rule used to select the projects (rule is 'unknown').",
+            }
             return
 
-        if rule == "equalshares":
-            self.verify_equalshares_selected(add1=False)
+        if rule == "greedy-custom" and not self.meta.get("comment"):
+            self.add_error(
+                "missing comment for greedy-custom",
+                "Describe the custom allocation rule in META.comment, including any criteria that change who is selected.",
+                level="suggestions",
+            )
+
+        poznan = rule == "greedy-custom" and self.meta.get("unit") == "Poznań"
+        if rule == "greedy-exclusive" or (rule == "greedy-custom" and not poznan):
+            self.outcome = {
+                "status": "unverified",
+                "reason": f"Checker cannot reproduce the local allocation logic for '{rule}' from this file.",
+            }
             return
 
-        if rule == "equalshares-comparison":
-            self.verify_equalshares_selected(add1=False, comparison_step=True)
+        equalshares = rule.startswith("equalshares")
+        if equalshares and self.meta.get("vote_type") != "approval":
+            self.outcome = {
+                "status": "unverified",
+                "reason": f"Checker supports '{rule}' with approval ballots only.",
+            }
+            return
+        if not equalshares and not (self.votes_in_projects or self.scores_in_projects):
+            self.outcome = {
+                "status": "unverified",
+                "reason": "PROJECTS provides neither votes nor scores for ranking projects under the declared rule.",
+            }
             return
 
-        if rule == "equalshares/add1":
-            self.verify_equalshares_selected(add1=True)
+        has_threshold = "min_project_score_threshold" in self.meta
+        if rule == "greedy" and has_threshold:
+            self.add_error(
+                "incorrect rule with threshold",
+                "Rule is 'greedy' but 'min_project_score_threshold' is set. Use 'greedy-threshold'.",
+            )
             return
-
-        if rule == "equalshares/add1-comparison":
-            self.verify_equalshares_selected(add1=True, comparison_step=True)
-            return
-
-        if rule == "greedy":
-            # Check if min_project_score_threshold exists - if so, should use greedy-threshold
-            if "min_project_score_threshold" in self.meta:
-                error_type = "incorrect rule with threshold"
-                details = (
-                    "Rule is 'greedy' but 'min_project_score_threshold' field exists. "
-                    "Should use 'greedy-threshold' instead."
-                )
-                self.add_error(error_type, details)
-                return
-
-            self.verify_greedy_selected(
-                budget, projects, self.results_field, self.threshold, "greedy"
+        if rule == "greedy-threshold" and not has_threshold:
+            self.add_error(
+                "missing threshold field",
+                "Rule is 'greedy-threshold', but META is missing 'min_project_score_threshold'.",
             )
             return
 
-        if rule == "greedy-no-skip":
-            self.verify_greedy_no_skip_selected(
-                budget, projects, self.results_field, self.threshold
+        errors_before = self.error_counters.copy()
+        if equalshares:
+            self.verify_equalshares_selected(
+                add1="/add1" in rule, comparison_step=rule.endswith("-comparison")
             )
-            return
-
-        if rule == "greedy-threshold":
-            # Check if min_project_score_threshold field exists
-            if "min_project_score_threshold" not in self.meta:
-                error_type = "missing threshold field"
-                details = (
-                    "Rule is 'greedy-threshold' but 'min_project_score_threshold' "
-                    "field is missing in META section."
-                )
-                self.add_error(error_type, details)
-                return
-
-            # Verify using greedy algorithm with threshold
-            self.verify_greedy_selected(
-                budget,
-                projects,
-                self.results_field,
-                self.threshold,
-                "greedy-threshold",
-            )
-            return
-
-        if rule == "greedy-exclusive":
-            # Check using standard greedy, but report as warning if mismatch
-            temp_errors = self.error_counters.copy()
-            temp_file_results = deepcopy(self.file_results)
-
-            self.verify_greedy_selected(
-                budget, projects, self.results_field, self.threshold, "greedy"
-            )
-
-            # Check if greedy validation found errors
-            if self.file_results.get("errors", {}).get("greedy rule not followed"):
-                # Capture the error details before deleting
-                greedy_error_details = self.file_results["errors"][
-                    "greedy rule not followed"
-                ][1]
-
-                # Remove the greedy error and replace with warning
-                del self.file_results["errors"]["greedy rule not followed"]
-
-                error_type = "greedy-exclusive potential mismatch"
-                details = (
-                    f"Standard greedy algorithm would select different projects: {greedy_error_details} "
-                    "This may be correct for 'greedy-exclusive' if conflicting "
-                    "projects are handled by hierarchy rules."
-                )
-                self.add_error(error_type, details, level="warnings")
-            return
-
-        if rule == "greedy-custom":
-            # Check if comment field exists
-            if "comment" not in self.meta or not self.meta["comment"]:
-                error_type = "missing comment for greedy-custom"
-                details = (
-                    "Rule is 'greedy-custom' but no 'comment' field found in META section. "
-                    "Custom rules should be documented in the comment field."
-                )
-                self.add_error(error_type, details, level="warnings")
-
-            # Special case: Poznań uses greedy-custom
-            if self.meta.get("unit") == "Poznań":
+        else:
+            projects = utils.sort_projects_by_results(self.projects)
+            budget = self._parse_numeric(self.meta["budget"] or 0)
+            if poznan:
                 self.verify_poznan_selected(budget, projects, self.results_field)
-                return
-
-            # For other greedy-custom cases, check using standard greedy
-            # but report as warning if mismatch
-            temp_errors = self.error_counters.copy()
-            temp_file_results = deepcopy(self.file_results)
-
-            self.verify_greedy_selected(
-                budget, projects, self.results_field, self.threshold, "greedy"
-            )
-
-            # Check if greedy validation found errors
-            if self.file_results.get("errors", {}).get("greedy rule not followed"):
-                # Capture the error details before deleting
-                greedy_error_details = self.file_results["errors"][
-                    "greedy rule not followed"
-                ][1]
-
-                # Remove the greedy error and replace with warning
-                del self.file_results["errors"]["greedy rule not followed"]
-
-                error_type = "greedy-custom cannot be verified"
-                details = (
-                    f"Standard greedy algorithm would select different projects: {greedy_error_details} "
-                    "This may be correct for 'greedy-custom' due to special logic. "
-                    "Please verify the custom rule implementation manually."
+            elif rule == "greedy-no-skip":
+                self.verify_greedy_no_skip_selected(
+                    budget, projects, self.results_field, self.threshold
                 )
-                self.add_error(error_type, details, level="warnings")
-            return
+            else:
+                self.verify_greedy_selected(
+                    budget, projects, self.results_field, self.threshold, rule
+                )
+
+        if errors_before != self.error_counters:
+            self.outcome = {
+                "status": "mismatch",
+                "reason": "The published selection differs from the outcome calculated using the declared rule.",
+            }
+        elif poznan and any(str(value) == "3" for value in selected):
+            self.outcome = {
+                "status": "unverified",
+                "reason": "The file omits the reserve budget used to select additional Poznań projects (selected=3).",
+            }
+        else:
+            self.outcome = {"status": "verified", "reason": None}
 
     def check_fields(self) -> None:
         """
@@ -1678,7 +1587,7 @@ class Checker:
                 # Report a warning with the correct order
                 error_type = f"wrong {field_name} fields order"
                 details = f"correct order should be: {correct_data_order}"
-                self.add_error(error_type, details, level="warnings")
+                self.add_error(error_type, details, level="suggestions")
 
         def validate_fields_values(data, fields_order, field_name, identifier=""):
             """
@@ -2032,6 +1941,7 @@ class Checker:
         for identifier, file_or_content in enumerate(files, start=1):
             self.file_results = deepcopy(self.error_levels)
             self.error_counters = defaultdict(lambda: 1)
+            self.outcome = {"status": "not_checked", "reason": None}
             processing_label = str(identifier)
             source_filename = None
 
@@ -2095,7 +2005,9 @@ class Checker:
                 # do section checks
                 self.run_checks()
 
-                # Always include detailed results (errors and warnings)
+                if self.file_results["errors"] and self.outcome["status"] == "verified":
+                    self.outcome = {"status": "not_checked", "reason": None}
+                self.file_results["outcome"] = self.outcome
                 self.results[identifier]["results"] = self.file_results
 
                 # Mark file as valid if there are no errors, even if warnings exist
