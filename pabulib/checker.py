@@ -1244,60 +1244,43 @@ class Checker:
             return False
         return True
 
+    def _greedy_winner_ids(self, budget, projects, results, threshold):
+        """Apply greedy to projects already ordered by descending votes or score."""
+        winners = set()
+        for project_id, project in projects.items():
+            score = float(project[results])
+            cost = float(project["cost"])
+            if score >= threshold and budget >= cost:
+                winners.add(project_id)
+                budget -= cost
+        return winners
+
+    def _check_selected_threshold(self, projects, results, threshold, selected):
+        below_threshold = {
+            project_id
+            for project_id in selected
+            if float(projects[project_id][results]) < threshold
+        }
+        if below_threshold:
+            self.add_error(
+                "threshold violation",
+                f"Projects selected below threshold ({threshold}): {below_threshold}",
+            )
+
     def verify_greedy_selected(
         self, budget, projects, results, threshold=0, rule_name="greedy"
     ) -> None:
-        """
-        Validate project selection according to greedy rules, with optional minimum score threshold.
-
-        Ensures that projects are selected in descending order of priority (e.g., votes or scores),
-        above a specified threshold, until the budget is exhausted.
-
-        Args:
-            budget (float): Available budget for funding projects.
-            projects (dict): Dictionary of projects with details such as cost and selection status.
-            results (str): Field to use for result comparison (e.g., votes or score).
-            threshold (int): Minimum votes/score a project must have to be considered (default is 0).
-            rule_name (str): Name of the rule being validated (e.g., "greedy", "greedy-threshold") for error messages.
-
-        Logs discrepancies where:
-        - Projects that should be selected are not.
-        - Projects that should not be selected are selected.
-        - Projects below the threshold are selected.
-        """
-        selected_projects = dict()
-        greedy_winners = dict()
-        selected_below_threshold = set()
-
-        for project_id, project_dict in projects.items():
-            project_score = float(project_dict[results])
-            project_cost = float(project_dict["cost"])
-
-            cost_printable = utils.make_cost_printable(project_cost)
-            row = [project_id, project_dict[results], cost_printable]
-
-            if int(project_dict["selected"]) == 1:
-                selected_projects[project_id] = row
-                if project_score < threshold:
-                    selected_below_threshold.add(project_id)
-
-            # Only consider projects above threshold for greedy selection
-            if project_score >= threshold and budget >= project_cost:
-                greedy_winners[project_id] = row
-                budget -= project_cost
-
-        gw_set = set(greedy_winners.keys())
-        selected_set = set(selected_projects.keys())
-        should_be_selected = gw_set.difference(selected_set)
-        # if should_be_selected:
-        #     print(f"Projects not selected but should be: {should_be_selected}")
-
-        shouldnt_be_selected = selected_set.difference(gw_set)
-        # if shouldnt_be_selected:
-        #    print(f"Projects selected but should not: {shouldnt_be_selected}")
+        """Validate the recorded winners against the declared greedy rule."""
+        winners = self._greedy_winner_ids(budget, projects, results, threshold)
+        selected = {
+            project_id
+            for project_id, project in projects.items()
+            if int(project["selected"]) == 1
+        }
+        should_be_selected = winners - selected
+        shouldnt_be_selected = selected - winners
 
         if should_be_selected or shouldnt_be_selected:
-            error_type = f"{rule_name} rule not followed"
             parts = []
             if should_be_selected:
                 parts.append(
@@ -1307,13 +1290,60 @@ class Checker:
                 parts.append(
                     f"Projects selected but shouldn't be: {', '.join(sorted(shouldnt_be_selected))}"
                 )
-            details = ". ".join(parts)
-            self.add_error(error_type, details)
+            self.add_error(f"{rule_name} rule not followed", ". ".join(parts))
 
-        if selected_below_threshold:
-            error_type = "threshold violation"
-            details = f"Projects selected below threshold ({threshold}): {selected_below_threshold}"
-            self.add_error(error_type, details)
+        self._check_selected_threshold(projects, results, threshold, selected)
+
+    def report_greedy_reference(self) -> None:
+        """Compare a local allocation with ordinary greedy using the recorded totals."""
+        if not (self.votes_in_projects or self.scores_in_projects):
+            return
+        try:
+            projects = utils.sort_projects_by_results(self.projects)
+            selection = {
+                project_id: int(project["selected"])
+                for project_id, project in projects.items()
+            }
+            if not all(value in (0, 1, 2, 3) for value in selection.values()):
+                return
+            if any(
+                project.get(self.results_field) in (None, "")
+                for project in projects.values()
+            ):
+                return
+        except (KeyError, TypeError, ValueError):
+            return
+
+        selected = {project_id for project_id, value in selection.items() if value != 0}
+        if "min_project_score_threshold" in self.meta:
+            self._check_selected_threshold(
+                projects, self.results_field, self.threshold, selected
+            )
+
+        try:
+            budget = self._parse_numeric(self.meta["budget"])
+            winners = self._greedy_winner_ids(
+                budget, projects, self.results_field, self.threshold
+            )
+        except (KeyError, TypeError, ValueError):
+            return
+
+        greedy_only = winners - selected
+        recorded_only = selected - winners
+        details = []
+        if greedy_only:
+            details.append(
+                f"Additional picks under standard greedy: {', '.join(sorted(greedy_only))}."
+            )
+        if recorded_only:
+            details.append(
+                f"Additional picks in the recorded selection: {', '.join(sorted(recorded_only))}."
+            )
+        if not details:
+            details.append("The recorded selection matches the standard greedy reference.")
+        if self.meta.get("comment"):
+            details.append("See META.comment for the dataset notes.")
+        self.add_error("standard greedy reference", " ".join(details), level="information")
 
     def verify_greedy_no_skip_selected(
         self, budget, projects, results, threshold=0
@@ -1433,6 +1463,8 @@ class Checker:
             )
 
         poznan = rule == "greedy-custom" and self.meta.get("unit") == "Poznań"
+        if rule in {"greedy-custom", "greedy-exclusive"}:
+            self.report_greedy_reference()
         if rule == "greedy-exclusive" or (rule == "greedy-custom" and not poznan):
             self.outcome = {
                 "status": "unverified",

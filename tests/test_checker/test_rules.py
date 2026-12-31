@@ -467,8 +467,7 @@ v4;c
         print("✓ Test passed: 'greedy-threshold' works with threshold field")
 
     def test_rule_greedy_exclusive_mismatch(self):
-        """Test that 'greedy-exclusive' produces warning when greedy would differ."""
-        # Intentionally select wrong projects to trigger greedy mismatch
+        """Report differences from greedy as information for an exclusive rule."""
         # Budget: 700
         # Greedy would select: 1 (300), 2 (400)
         # But selecting 1 and 3 instead (simulating exclusive zone logic)
@@ -481,8 +480,12 @@ v4;c
 
         self.assertEqual(test_results["outcome"]["status"], "unverified")
         self.assertIn("greedy-exclusive", test_results["outcome"]["reason"])
-        self.assertNotIn("greedy-exclusive potential mismatch", test_results["warnings"])
-        self.assertNotIn("greedy rule not followed", test_results["errors"])
+        self.assertFalse(test_results["warnings"])
+        self.assertFalse(test_results["errors"])
+        reference = test_results["information"]["standard greedy reference"][1]
+        self.assertIn("Additional picks under standard greedy: 2.", reference)
+        self.assertIn("Additional picks in the recorded selection: 3.", reference)
+        self.assertIn("META.comment", reference)
 
     def test_rule_greedy_custom_missing_comment(self):
         """Test that 'greedy-custom' warns when comment field is missing."""
@@ -503,7 +506,7 @@ v4;c
         print("✓ Test passed: 'greedy-custom' warns about missing comment")
 
     def test_rule_greedy_custom_with_comment(self):
-        """Test that 'greedy-custom' with comment produces warning for mismatch."""
+        """Refer to the dataset's notes when a custom result differs from greedy."""
         # Budget: 700
         # Greedy would select: 1 (300), 2 (400)
         # But selecting 1 and 3 instead (custom logic)
@@ -519,8 +522,27 @@ v4;c
 
         self.assertEqual(test_results["outcome"]["status"], "unverified")
         self.assertIn("greedy-custom", test_results["outcome"]["reason"])
-        self.assertNotIn("greedy-custom cannot be verified", test_results["warnings"])
-        self.assertNotIn("greedy rule not followed", test_results["errors"])
+        self.assertFalse(test_results["warnings"])
+        self.assertFalse(test_results["errors"])
+        reference = test_results["information"]["standard greedy reference"][1]
+        self.assertIn("Additional picks under standard greedy: 2.", reference)
+        self.assertIn("Additional picks in the recorded selection: 3.", reference)
+        self.assertIn("META.comment", reference)
+
+    def test_local_greedy_rules_check_the_declared_threshold(self):
+        for rule in ("greedy-custom", "greedy-exclusive"):
+            with self.subTest(rule=rule):
+                content = self.create_test_pb_content(
+                    rule=rule, selected_projects=[1, 3], budget=700, include_threshold=True
+                ).replace("min_project_score_threshold;5", "min_project_score_threshold;6")
+
+                report = self.checker.process_files([content])[1]["results"]
+
+                self.assertIn("threshold violation", report["errors"])
+                self.assertIn("3", report["errors"]["threshold violation"][1])
+                self.assertEqual(report["outcome"]["status"], "unverified")
+                self.assertFalse(report["warnings"])
+                self.assertIn("standard greedy reference", report["information"])
 
     def test_rule_greedy_custom_poznan(self):
         """Test that 'greedy-custom' with Poznań unit uses Poznań-specific validation."""
@@ -608,6 +630,10 @@ voter_id;vote
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
         self.assertEqual(test_results["outcome"]["status"], "unverified")
+        self.assertIn(
+            "matches the standard greedy reference",
+            test_results["information"]["standard greedy reference"][1],
+        )
 
         # Should have no errors and no warnings about mismatch
         warnings = test_results.get("warnings", {})
@@ -632,6 +658,10 @@ voter_id;vote
         results = self.checker.process_files([content])
         test_results = results[1]["results"]
         self.assertEqual(test_results["outcome"]["status"], "unverified")
+        self.assertIn(
+            "matches the standard greedy reference",
+            test_results["information"]["standard greedy reference"][1],
+        )
 
         # Should have no errors
         errors = test_results.get("errors", {})
