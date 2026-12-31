@@ -544,6 +544,85 @@ v4;c
                 self.assertFalse(report["warnings"])
                 self.assertIn("standard greedy reference", report["information"])
 
+    def test_threshold_uses_known_selections_when_outcome_is_unverified(self):
+        cases = (("unknown", False), ("greedy-custom", True), ("greedy-no-skip", True))
+        for rule, missing_selection in cases:
+            with self.subTest(rule=rule, missing_selection=missing_selection):
+                content = self.create_test_pb_content(
+                    rule=rule, selected_projects=[1, 3], budget=700, include_threshold=True
+                )
+                content = content.replace(
+                    "min_project_score_threshold;5", "min_project_score_threshold;6"
+                )
+                if missing_selection:
+                    content = content.replace("2;400;6;Project B;0", "2;400;6;Project B;")
+
+                report = self.checker.process_files([content])[1]["results"]
+
+                self.assertEqual(report["outcome"]["status"], "unverified")
+                self.assertEqual(
+                    report["errors"]["threshold violation"],
+                    {1: "Projects selected below threshold (6): 3"},
+                )
+                self.assertNotIn("processing error", report["errors"])
+
+    def test_threshold_uses_known_totals_and_keeps_missing_totals_unknown(self):
+        content = self.create_test_pb_content(
+            rule="greedy-threshold", selected_projects=[1, 3], budget=700,
+            include_threshold=True,
+        ).replace("min_project_score_threshold;5", "min_project_score_threshold;6")
+        for selected in (0, 1):
+            with self.subTest(selected=selected):
+                incomplete = content.replace(
+                    "2;400;6;Project B;0", f"2;400;;Project B;{selected}"
+                )
+
+                report = self.checker.process_files([incomplete])[1]["results"]
+
+                self.assertEqual(report["outcome"]["status"], "unverified")
+                self.assertEqual(
+                    report["errors"]["threshold violation"],
+                    {1: "Projects selected below threshold (6): 3"},
+                )
+                self.assertNotIn("processing error", report["errors"])
+
+    def test_threshold_does_not_treat_special_selection_flags_as_ordinary_winners(self):
+        content = self.create_test_pb_content(
+            rule="greedy-threshold", selected_projects=[1, 2, 3], budget=700,
+            include_threshold=True,
+        ).replace("min_project_score_threshold;5", "min_project_score_threshold;6")
+        for selected in (2, 3):
+            with self.subTest(selected=selected):
+                flagged = content.replace(
+                    "3;200;5;Project C;1", f"3;200;5;Project C;{selected}"
+                )
+
+                report = self.checker.process_files([flagged])[1]["results"]
+
+                self.assertFalse(report["errors"])
+
+    def test_threshold_uses_the_declared_score_when_both_totals_exist(self):
+        content = self.create_test_pb_content(
+            rule="unknown", selected_projects=[1, 3], budget=700, include_threshold=True
+        ).replace("min_project_score_threshold;5", "min_project_score_threshold;6")
+        content = content.replace("vote_type;approval", "vote_type;scoring")
+        content = content.replace("cost;votes;name", "cost;votes;score;name")
+        content = content.replace("300;10;Project A", "300;10;10;Project A")
+        content = content.replace("400;6;Project B", "400;6;6;Project B")
+        content = content.replace("200;5;Project C", "200;5;10;Project C")
+        projects, ballots = content.split("voter_id;vote\n")
+        scored_ballots = ["voter_id;vote;points"]
+        for ballot in ballots.splitlines():
+            choices = ballot.split(";")[1].split(",")
+            points = ",".join("2" if project == "3" else "1" for project in choices)
+            scored_ballots.append(f"{ballot};{points}")
+        content = projects + "\n".join(scored_ballots)
+
+        report = self.checker.process_files([content])[1]["results"]
+
+        self.assertFalse(report["errors"])
+        self.assertEqual(report["outcome"]["status"], "unverified")
+
     def test_rule_greedy_custom_poznan(self):
         """Test that 'greedy-custom' with Poznań unit uses Poznań-specific validation."""
         # Create content with Poznań unit

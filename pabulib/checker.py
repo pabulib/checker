@@ -536,20 +536,14 @@ class Checker:
         for project_id, project_data in self.projects.items():
             selected_field = project_data.get("selected")
             if selected_field and int(selected_field) == 0:
+                score = project_data.get(self.results_field, 0)
+                if score in (None, ""):
+                    continue
+                project_score = float(score)
+                if self.threshold > 0 and project_score < self.threshold:
+                    continue
                 project_cost = int(math.floor(self._parse_numeric(project_data["cost"])))
-                # Skip if project is below threshold
-                if self.threshold > 0:
-                    project_score = float(project_data.get(self.results_field, 0))
-                    if project_score < self.threshold:
-                        continue  # Not eligible → skip
-
-                unselected_projects.append(
-                    (
-                        project_id,
-                        project_cost,
-                        float(project_data.get(self.results_field, 0)),
-                    )
-                )
+                unselected_projects.append((project_id, project_cost, project_score))
 
         # Sort by votes/score (descending) to prioritize best projects
         unselected_projects.sort(key=lambda x: x[2], reverse=True)
@@ -838,6 +832,31 @@ class Checker:
             self.check_if_correct_votes_number()
         if self.scores_in_projects:
             self.check_if_correct_scores_number()
+
+    def check_selected_threshold(self) -> None:
+        """Check each project selected by the declared rule against minimum support."""
+        if "min_project_score_threshold" not in self.meta:
+            return
+
+        below_threshold = []
+        for project_id, project in self.projects.items():
+            try:
+                selected = int(project.get("selected") or 0)
+                # Other selection flags can encode local exceptions.
+                if selected != 1:
+                    continue
+                score = int(project.get(self.results_field))
+            except (TypeError, ValueError):
+                continue
+            if score < self.threshold:
+                below_threshold.append(project_id)
+
+        if below_threshold:
+            project_ids = ", ".join(sorted(below_threshold))
+            self.add_error(
+                "threshold violation",
+                f"Projects selected below threshold ({self.threshold}): {project_ids}",
+            )
 
     def check_vote_type_constraints(self) -> None:
         """Validate vote-type-specific field requirements and ballot semantics."""
@@ -1255,18 +1274,6 @@ class Checker:
                 budget -= cost
         return winners
 
-    def _check_selected_threshold(self, projects, results, threshold, selected):
-        below_threshold = {
-            project_id
-            for project_id in selected
-            if float(projects[project_id][results]) < threshold
-        }
-        if below_threshold:
-            self.add_error(
-                "threshold violation",
-                f"Projects selected below threshold ({threshold}): {below_threshold}",
-            )
-
     def verify_greedy_selected(
         self, budget, projects, results, threshold=0, rule_name="greedy"
     ) -> None:
@@ -1292,8 +1299,6 @@ class Checker:
                 )
             self.add_error(f"{rule_name} rule not followed", ". ".join(parts))
 
-        self._check_selected_threshold(projects, results, threshold, selected)
-
     def report_greedy_reference(self) -> None:
         """Compare a local allocation with ordinary greedy using the recorded totals."""
         if not (self.votes_in_projects or self.scores_in_projects):
@@ -1315,11 +1320,6 @@ class Checker:
             return
 
         selected = {project_id for project_id, value in selection.items() if value != 0}
-        if "min_project_score_threshold" in self.meta:
-            self._check_selected_threshold(
-                projects, self.results_field, self.threshold, selected
-            )
-
         try:
             budget = self._parse_numeric(self.meta["budget"])
             winners = self._greedy_winner_ids(
@@ -1365,31 +1365,17 @@ class Checker:
         Logs discrepancies where:
         - Projects that should be selected are not.
         - Projects that should not be selected are selected.
-        - Projects below the threshold are selected.
         """
-        selected_projects = dict()
-        greedy_no_skip_winners = dict()
-        selected_below_threshold = set()
+        selected_projects = {
+            project_id
+            for project_id, project in projects.items()
+            if int(project["selected"]) == 1
+        }
+        greedy_no_skip_winners = set()
 
-        # First pass: collect all selected projects
         for project_id, project_dict in projects.items():
             project_score = float(project_dict[results])
             project_cost = float(project_dict["cost"])
-            cost_printable = utils.make_cost_printable(project_cost)
-            row = [project_id, project_dict[results], cost_printable]
-
-            if int(project_dict["selected"]) == 1:
-                selected_projects[project_id] = row
-                if project_score < threshold:
-                    selected_below_threshold.add(project_id)
-
-        # Second pass: simulate greedy-no-skip to find what should be selected
-        for project_id, project_dict in projects.items():
-            project_score = float(project_dict[results])
-            project_cost = float(project_dict["cost"])
-
-            cost_printable = utils.make_cost_printable(project_cost)
-            row = [project_id, project_dict[results], cost_printable]
 
             # Only consider projects above threshold for greedy-no-skip selection
             if project_score >= threshold:
@@ -1398,16 +1384,14 @@ class Checker:
                     # Skip them without stopping greedy-no-skip.
                     continue
                 if budget >= project_cost:
-                    greedy_no_skip_winners[project_id] = row
+                    greedy_no_skip_winners.add(project_id)
                     budget -= project_cost
                 else:
                     # Stop immediately - don't consider any more projects
                     break
 
-        gw_set = set(greedy_no_skip_winners.keys())
-        selected_set = set(selected_projects.keys())
-        should_be_selected = gw_set.difference(selected_set)
-        shouldnt_be_selected = selected_set.difference(gw_set)
+        should_be_selected = greedy_no_skip_winners - selected_projects
+        shouldnt_be_selected = selected_projects - greedy_no_skip_winners
 
         if should_be_selected or shouldnt_be_selected:
             error_type = "greedy-no-skip rule not followed"
@@ -1421,11 +1405,6 @@ class Checker:
                     f"Projects selected but shouldn't be: {', '.join(sorted(shouldnt_be_selected))}"
                 )
             details = ". ".join(parts)
-            self.add_error(error_type, details)
-
-        if selected_below_threshold:
-            error_type = "threshold violation"
-            details = f"Projects selected below threshold ({threshold}): {selected_below_threshold}"
             self.add_error(error_type, details)
 
     def verify_selected(self) -> None:
@@ -1479,12 +1458,22 @@ class Checker:
                 "reason": f"Checker supports '{rule}' with approval ballots only.",
             }
             return
-        if not equalshares and not (self.votes_in_projects or self.scores_in_projects):
-            self.outcome = {
-                "status": "unverified",
-                "reason": "PROJECTS provides neither votes nor scores for ranking projects under the declared rule.",
-            }
-            return
+        if not equalshares:
+            if not (self.votes_in_projects or self.scores_in_projects):
+                self.outcome = {
+                    "status": "unverified",
+                    "reason": "PROJECTS provides neither votes nor scores for ranking projects under the declared rule.",
+                }
+                return
+            if any(
+                project.get(self.results_field) in (None, "")
+                for project in self.projects.values()
+            ):
+                self.outcome = {
+                    "status": "unverified",
+                    "reason": "Some projects have no votes or score value for ranking under the declared rule.",
+                }
+                return
 
         has_threshold = "min_project_score_threshold" in self.meta
         if rule == "greedy" and has_threshold:
@@ -1915,6 +1904,7 @@ class Checker:
         self.check_votes_for_invalid_projects()
         # TODO check min/max points
         self.check_votes_and_scores()
+        self.check_selected_threshold()
         self.verify_selected()
         self.check_fields()
         self.check_dataset_quality_warnings()

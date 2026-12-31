@@ -81,7 +81,7 @@ Details the outcomes for each processed file. Includes:
   - `errors` for invalid data and `warnings` for possible data issues.
   - `suggestions` for specific improvements to formatting, metadata, or documentation.
   - `information` for observations such as an exclusion marker or a tally that agrees on zero. These observations do not affect validity or warning counts.
-  - `outcome.status` records whether the Checker reproduced the selected projects from the data and declared rule. It can be `verified`, `unverified` (such as a missing `selected` column or an unsupported custom rule), `mismatch`, or `not_checked`. Use `outcome.reason` to explain the status when provided. File validity still depends on errors.
+  - `outcome.status` records whether the Checker reproduced the selected projects from the data and declared rule. It can be `verified`, `unverified` (such as a missing `selected` column or an unsupported custom rule), `mismatch`, or `not_checked`. Use `outcome.reason` to explain the status when provided. File validity still depends on errors. A project with `selected=1` and a recorded score or vote count below `min_project_score_threshold` is an error even if the outcome is unverified.
 
 ### Example Output
 #### Valid File
