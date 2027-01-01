@@ -1754,8 +1754,9 @@ class Checker:
                         self.add_error(error_type, details)
                     elif field_name == "votes" and field == "age":
                         # After format validation, the final component is the exact
-                        # age or the upper bound of a non-negative age bucket.
-                        upper_age = int(value.rsplit("-", 1)[-1])
+                        # age, the upper bound of a non-negative age bucket, or the
+                        # start of a threshold bucket such as "75+".
+                        upper_age = int(value.rstrip("+").rsplit("-", 1)[-1])
                         if upper_age > self.MAX_EXPECTED_AGE:
                             self.add_error(
                                 "unusually high age",

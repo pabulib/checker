@@ -161,7 +161,7 @@ Critical issues that need to be fixed:
 
 ### Warnings
 Non-critical issues that should be reviewed:
-- **Unusually High Age:** An exact age or the upper end of an age bucket exceeds 122 years.
+- **Unusually High Age:** An exact age, the upper end of an age bucket, or the start of a threshold bucket (e.g. `75+`) exceeds 122 years.
 - **Poznań Rule Not Followed:** `Projects not selected but should be: {project_ids}`
 - **Ballot Limit Discrepancies:** A ballot can have a cost above the declared limit or a points total below the declared minimum.
 
